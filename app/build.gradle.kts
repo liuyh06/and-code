@@ -145,7 +145,7 @@ android {
     }
 
     defaultConfig {
-        applicationId = "com.yugahashimoto.andcode.adbverify"
+        applicationId = "com.yugahashimoto.andcode.adbverify2"
         minSdk = 26
         targetSdk = 35
         versionCode = 80
