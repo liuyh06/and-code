@@ -1,0 +1,28 @@
+name: Device APK
+on:
+  push:
+    branches: [verify-adb-device]
+permissions:
+  contents: read
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: gradle/actions/setup-gradle@v4
+      - run: ./gradlew -Pandcode.fdroidBuild=true :app:assembleFdroidDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: andcode-device
+          path: app/build/outputs/apk/fdroid/debug/*.apk
+          retention-days: 1
+          if-no-files-found: error
+      - run: ./gradlew -Pandcode.fdroidBuild=true :app:testFdroidDebugUnitTest --tests '*AdbConnectionManagerTest' --tests '*AgentDisplaySessionTest' --tests '*AndroidControlBridgeTest' --tests '*LocalRuntimeManagementViewModelTest'
