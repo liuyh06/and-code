@@ -854,6 +854,7 @@ class ChatViewModel(
      * kills the process), so that send silently discarded the run the user was watching.
      */
     private val isSessionRunning: (String) -> Boolean = { false },
+    private val sessionRunStartedAt: (String) -> Long? = { null },
 ) : ViewModel() {
     /** [workspaceAttachmentNoteTemplate] split around its placeholder, or null when it has none. */
     private val workspaceNoteAffixes: Pair<String, String>? = workspaceNoteAffixesFor(workspaceAttachmentNoteTemplate)
@@ -1053,7 +1054,7 @@ class ChatViewModel(
                             }
                             return@collectLatest
                         }
-                        recordProgress(newRun = true)
+                        resumeRunClock()
                         if (!monitorStalls) return@collectLatest
                         while (true) {
                             awaitForeground()
@@ -1427,7 +1428,7 @@ class ChatViewModel(
                 error = null,
             )
         }
-        if (alreadyRunning) recordProgress(newRun = true)
+        if (alreadyRunning) resumeRunClock()
         if (parent == null) resolveParentSession(sessionId)
         refreshPendingQuestions(sessionId)
         // Snapshotted before the load so a drain below (which removes the prompt from the queue)
@@ -3270,15 +3271,20 @@ class ChatViewModel(
         pendingInterrupts -= sessionId
     }
 
+    private fun resumeRunClock() {
+        val started = _uiState.value.sessionId?.let(sessionRunStartedAt)
+        recordProgress(newRun = true, started = started)
+    }
+
     /**
      * Notes that the running turn produced something, which resets the stall clock and takes down
      * a warning the chat may already be showing.
      */
-    private fun recordProgress(newRun: Boolean = false) {
+    private fun recordProgress(newRun: Boolean = false, started: Long? = null) {
         lastProgressAt = now()
         val progress = lastProgressAt
         _uiState.update {
-            it.copy(stall = null, progressAt = progress, runBeganAt = if (newRun) progress else it.runBeganAt)
+            it.copy(stall = null, progressAt = progress, runBeganAt = if (newRun) started ?: progress else it.runBeganAt)
         }
     }
 

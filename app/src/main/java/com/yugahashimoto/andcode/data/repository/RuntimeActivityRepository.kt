@@ -51,6 +51,7 @@ interface UnreadSessionStore {
 
 data class RuntimeActivityState(
     val activeSessionIds: Set<String> = emptySet(),
+    val runStartedAt: Map<String, Long> = emptyMap(),
     val completedSessionIds: Set<String> = emptySet(),
     /** Sessions whose current run has ended; late stream events must not resurrect them. */
     val settledSessionIds: Set<String> = emptySet(),
@@ -220,7 +221,7 @@ class RuntimeActivityRepository(
                     // a dropped connection says nothing about what the user has read.
                     target.state.collect { runtimeState ->
                         if (runtimeState is RuntimeState.Connected || runtimeState is RuntimeState.Connecting) return@collect
-                        mutableState.update {
+                        updateRuns {
                             it.copy(activeSessionIds = emptySet(), permissions = emptyList())
                         }
                     }
@@ -418,7 +419,7 @@ class RuntimeActivityRepository(
         diagnosis: StallDiagnosis,
     ) {
         synchronized(parentLock) { runtimeIdleSessionIds.add(sessionId) }
-        mutableState.update { current ->
+        updateRuns { current ->
             current.copy(
                 activeSessionIds = current.activeSessionIds - sessionId,
                 settledSessionIds = current.settledSessionIds + sessionId,
@@ -429,6 +430,19 @@ class RuntimeActivityRepository(
     }
 
     /** When [sessionId] last produced something; sessions never seen count as silent from now. */
+    // Track the first active event even for chats without a visible screen. Keep the
+    // timestamp and active set in one atomic update so a later run cannot reuse it.
+    private inline fun updateRuns(change: (RuntimeActivityState) -> RuntimeActivityState) {
+        mutableState.update { previous ->
+            val next = change(previous)
+            if (next.activeSessionIds == previous.activeSessionIds) {
+                next
+            } else {
+                next.copy(runStartedAt = next.activeSessionIds.associateWith { previous.runStartedAt[it] ?: now() })
+            }
+        }
+    }
+
     private fun lastActivitySince(sessionId: String): Long = synchronized(activityLock) { lastActivityAt.getOrPut(sessionId) { now() } }
 
     private fun recordActivity(sessionId: String) {
@@ -470,7 +484,7 @@ class RuntimeActivityRepository(
         if (sessionId.isBlank()) return
         synchronized(parentLock) { runtimeIdleSessionIds.remove(sessionId) }
         recordActivity(sessionId)
-        mutableState.update { current ->
+        updateRuns { current ->
             current.copy(
                 activeSessionIds = current.activeSessionIds + sessionId,
                 completedSessionIds = current.completedSessionIds - sessionId,
@@ -483,7 +497,7 @@ class RuntimeActivityRepository(
 
     fun markSessionAborted(sessionId: String) {
         if (sessionId.isBlank()) return
-        mutableState.update { current ->
+        updateRuns { current ->
             current.copy(
                 activeSessionIds = current.activeSessionIds - sessionId,
                 mutedSessionIds = current.mutedSessionIds + sessionId,
@@ -497,7 +511,7 @@ class RuntimeActivityRepository(
         unread: Boolean,
     ) {
         if (sessionId.isBlank()) return
-        mutableState.update { current ->
+        updateRuns { current ->
             current.copy(
                 activeSessionIds = current.activeSessionIds - sessionId,
                 completedSessionIds =
@@ -586,7 +600,7 @@ class RuntimeActivityRepository(
         } else {
             synchronized(parentLock) { runtimeIdleSessionIds.remove(event.sessionId) }
         }
-        mutableState.update { current ->
+        updateRuns { current ->
             current.copy(
                 activeSessionIds =
                     if (event.status == "idle") {
@@ -626,7 +640,7 @@ class RuntimeActivityRepository(
     ) {
         event.sessionId?.let { sessionId ->
             synchronized(parentLock) { runtimeIdleSessionIds.add(sessionId) }
-            mutableState.update { current ->
+            updateRuns { current ->
                 current.copy(
                     activeSessionIds = current.activeSessionIds - sessionId,
                     settledSessionIds = current.settledSessionIds + sessionId,
@@ -683,7 +697,7 @@ class RuntimeActivityRepository(
     ) {
         synchronized(parentLock) { runtimeIdleSessionIds.add(sessionId) }
         var muted = false
-        mutableState.update { current ->
+        updateRuns { current ->
             muted = sessionId in current.mutedSessionIds
             current.copy(
                 activeSessionIds = current.activeSessionIds - sessionId,
@@ -734,7 +748,7 @@ class RuntimeActivityRepository(
         force: Boolean = false,
     ) {
         if (sessionId.isBlank()) return
-        mutableState.update { current ->
+        updateRuns { current ->
             if (!force && (sessionId in current.settledSessionIds || sessionId in current.completedSessionIds)) {
                 current
             } else {
@@ -767,7 +781,7 @@ class RuntimeActivityRepository(
             // no proof about the child, but it is proof that the parent is waiting on something —
             // and a child that has genuinely wedged is still caught on its own clock.
             recordActivity(ancestorId)
-            mutableState.update { current ->
+            updateRuns { current ->
                 current.copy(
                     activeSessionIds = current.activeSessionIds + ancestorId,
                     completedSessionIds = current.completedSessionIds - ancestorId,

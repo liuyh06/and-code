@@ -95,6 +95,25 @@ class ChatViewModelTest {
      * the quick-input widget made in the meantime.
      */
     @Test
+    fun `reopening background runs uses each original start time`() =
+        runTest(dispatcher) {
+            val starts = mapOf("a" to 10_000L, "b" to 55_000L)
+            val vm = ChatViewModel(
+                FakeBackend(),
+                now = { 85_000L },
+                isSessionRunning = starts::containsKey,
+                sessionRunStartedAt = starts::get,
+            )
+            advanceUntilIdle()
+            for (id in listOf("a", "b", "idle", "a")) {
+                vm.openSession(id, branchHistory = emptyList())
+                runCurrent()
+                assertEquals(id in starts, vm.uiState.value.isRunning)
+                if (id in starts) assertEquals(starts.getValue(id), vm.uiState.value.runBeganAt)
+            }
+        }
+
+    @Test
     fun `fork accepts only an assistant reply and never archives the source`() =
         runTest(dispatcher) {
             val backend = FakeBackend()

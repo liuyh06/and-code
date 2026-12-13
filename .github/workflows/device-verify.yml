@@ -32,4 +32,4 @@ jobs:
           path: app/build/outputs/apk/**/*.apk
           retention-days: 1
           if-no-files-found: error
-      - run: ./gradlew -Pandcode.fdroidBuild=true -x prepareOpenCodeRuntimeNativeLibs -x prepareOpenCodeRuntimeAssets :app:testFdroidDebugUnitTest --tests '*AdbConnectionManagerTest' --tests '*AgentDisplaySessionTest' --tests '*AndroidControlBridgeTest' --tests '*LocalRuntimeManagementViewModelTest' --tests "*ChatViewModelTest" --tests "*Codex*Test" --tests "*OpenCodeV2ApiClientTest" --tests "*Mcp*Test"
+      - run: ./gradlew -Pandcode.fdroidBuild=true -x prepareOpenCodeRuntimeNativeLibs -x prepareOpenCodeRuntimeAssets :app:testFdroidDebugUnitTest --tests '*AdbConnectionManagerTest' --tests '*AgentDisplaySessionTest' --tests '*AndroidControlBridgeTest' --tests '*LocalRuntimeManagementViewModelTest' --tests "*RuntimeActivityRepositoryTest" --tests "*ChatViewModelTest" --tests "*Codex*Test" --tests "*OpenCodeV2ApiClientTest" --tests "*Mcp*Test"

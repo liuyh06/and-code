@@ -54,6 +54,31 @@ class RuntimeActivityRepositoryTest {
     }
 
     @Test
+    fun `background busy and read events preserve the start until the session finishes`() =
+        runTest {
+            val target = FakeTarget(requireConnected = false)
+            val registry = RuntimeRegistry(
+                store = FakeStore(selectedRuntimeId = target.id),
+                localTarget = target,
+                remoteFactory = { error("unused") },
+            )
+            var clock = 10_000L
+            val repo = RuntimeActivityRepository(registry, TestScope(StandardTestDispatcher(testScheduler)), now = { clock })
+            advanceUntilIdle()
+            target.eventFlow.emit(OpenCodeEvent.SessionStatusChanged("a", "busy"))
+            advanceUntilIdle()
+            clock = 45_000L
+            repo.markSessionRead("a")
+            repo.markSessionRunning("a")
+            repo.markSessionRunning("b")
+            assertEquals(mapOf("a" to 10_000L, "b" to clock), repo.state.value.runStartedAt)
+            repo.markSessionFinished("a", unread = false)
+            assertTrue("a" !in repo.state.value.runStartedAt)
+            repo.markSessionRunning("a")
+            assertEquals(clock, repo.state.value.runStartedAt.getValue("a"))
+        }
+
+    @Test
     fun `opens events for the selected runtime without waiting for a connected state`() =
         runTest {
             // REST calls work regardless of the runtime's connection flag, so gating the stream on
