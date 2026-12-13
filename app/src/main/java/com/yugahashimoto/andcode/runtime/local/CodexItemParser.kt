@@ -106,21 +106,16 @@ class CodexItemParser {
         val partId = "$itemId-text"
         // A process update can arrive between a delta and item/completed. Keep
         // the stream in the same part as the final item, which replaces it.
-        val previous = turn.messages[messageId]
-        val parts = previous?.parts.orEmpty().toMutableList()
-        val index = parts.indexOfFirst { it.id == partId }
-        val part = OpenCodePart(
-            id = partId, sessionId = sessionId, messageId = messageId, type = "text",
-            text = parts.getOrNull(index)?.text.orEmpty() + delta,
-        )
-        if (index < 0) parts.add(part) else parts[index] = part
-        val message = OpenCodeMessage(
-            info = previous?.info ?: OpenCodeMessageInfo(
-                id = messageId, sessionId = sessionId, role = "assistant", time = now(), agent = "codex",
-            ),
-            parts = parts,
-        )
-        turn.messages[messageId] = message
+        val previous = turn.messages[messageId]?.parts?.firstOrNull { it.id == partId }
+        val part =
+            OpenCodePart(
+                id = partId,
+                sessionId = sessionId,
+                messageId = messageId,
+                type = "text",
+                text = previous?.text.orEmpty() + delta,
+            )
+        val message = storeAssistantPart(turn, sessionId, messageId, part)
         return Parsed(
             events = listOf(OpenCodeEvent.MessagePartDelta(sessionId, messageId, partId, "text", delta, snapshot = part.text)),
             messages = listOf(message),
@@ -260,6 +255,16 @@ class CodexItemParser {
         val turn = turn(turnId)
         val messageId = turn.messageId(item.string("id") ?: return Parsed())
         val part = itemToPart(sessionId, messageId, item) ?: return Parsed()
+        val message = storeAssistantPart(turn, sessionId, messageId, part)
+        return Parsed(events = listOf(OpenCodeEvent.MessagePartUpdated(part)), messages = listOf(message))
+    }
+
+    private fun storeAssistantPart(
+        turn: Turn,
+        sessionId: String,
+        messageId: String,
+        part: OpenCodePart,
+    ): OpenCodeMessage {
         val existing = turn.messages[messageId]
         val mergedParts =
             if (existing != null) {
@@ -283,7 +288,7 @@ class CodexItemParser {
                 parts = mergedParts,
             )
         turn.messages[messageId] = message
-        return Parsed(events = listOf(OpenCodeEvent.MessagePartUpdated(part)), messages = listOf(message))
+        return message
     }
 
     /**

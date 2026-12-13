@@ -1583,16 +1583,6 @@
     <string name="diagnostics_android">Android</string>
     <string name="diagnostics_share_button">分享诊断信息</string>
     <string name="diagnostics_share_subject">AndCode 诊断信息</string>
-    <string name="run_input">等待你的确认或回复</string>
-    <string name="run_retry">正在重试…</string>
-    <string name="run_quiet">已 %1$d 秒无新输出</string>
-    <string name="run_tool">正在执行 %1$s</string>
-    <string name="run_finished">✓ 已完成 · 耗时 %1$s</string>
-    <string name="codex_edit_info">从这条消息之前创建新分支，发送成功后自动归档原对话。已修改的文件不会回退。</string>
-    <string name="codex_edit_stop">重发会停止当前任务并创建新分支，发送成功后自动归档原对话。已修改的文件不会回退。</string>
-    <string name="codex_edit_text_only">仅重发文字，不会携带原消息的附件。</string>
-    <string name="codex_edit_pending">请等待消息同步，并先处理待发队列和输入框中的附件。</string>
-    <string name="codex_edit_send">在新分支重发</string>
 
     <string name="codex_hooks_title">Codex 钩子</string>
     <string name="codex_hooks_review_hint">在此项目的终端中运行 %1$s，然后使用 %2$s 审查钩子或更改信任状态。</string>
@@ -1607,6 +1597,4 @@
     <string name="codex_hooks_untrusted">不受信任</string>
     <string name="codex_hooks_modified">已修改</string>
     <string name="codex_hooks_managed">受管理</string>
-    <string name="add_to_chat">添加到对话</string>
-    <string name="remove_chat_quote">移除引用</string>
 </resources>

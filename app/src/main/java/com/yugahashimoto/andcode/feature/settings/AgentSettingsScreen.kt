@@ -107,7 +107,6 @@ fun CodexAgentSettingsScreen(
     onSignOut: () -> Unit,
     onOpenMcp: () -> Unit,
     onBack: () -> Unit,
-    summarySettings: @Composable () -> Unit = {},
     onRemove: () -> Unit = {},
 ) {
     AgentSettingsScaffold(title = stringResource(LocalAgent.CODEX.displayNameRes), onBack = onBack) {
@@ -135,7 +134,6 @@ fun CodexAgentSettingsScreen(
                 RemoveAgentSection(LocalAgent.CODEX, codex.removal, onRemove)
             }
         }
-        summarySettings()
         // The same agent-scoped section Claude Code and Antigravity have, so every agent's MCP
         // servers are configured from that agent's own screen.
         SettingsSection(title = stringResource(R.string.settings_agents_section)) {

@@ -33,7 +33,6 @@ val viewModelModule =
                 initialCodexFastMode = settings.codexFastMode,
                 initialSendBehavior = preferences.state.value.sendBehavior,
                 isSessionRunning = { id -> id in app.activityRepository.state.value.activeSessionIds },
-                sessionRunStartedAt = { id -> app.activityRepository.state.value.runStartedAt[id] },
                 // Kept in step with ui/AndCodeApp.kt: a chat restored from history validates its model
                 // against the selected runtime's catalogue.
                 runtimeCatalogue = {

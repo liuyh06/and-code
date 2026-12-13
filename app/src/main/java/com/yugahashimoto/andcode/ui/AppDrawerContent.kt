@@ -49,9 +49,6 @@ import com.yugahashimoto.andcode.ui.components.rememberHaptics
 import com.yugahashimoto.andcode.ui.navigation.ROUTE_ARCHIVE
 import com.yugahashimoto.andcode.ui.navigation.ROUTE_INBOX
 import com.yugahashimoto.andcode.ui.theme.AndCodeTheme
-import kotlinx.coroutines.delay
-import java.time.LocalDate
-import java.time.ZoneId
 
 @Composable
 fun AppDrawerContent(
@@ -69,7 +66,6 @@ fun AppDrawerContent(
     onSelectAgent: (DrawerAgent) -> Unit = {},
     onDeleteSession: (String) -> Unit = {},
     onArchiveSession: (String) -> Unit = {},
-    onSummarize: ((String) -> Unit)? = null,
     onRenameSession: (sessionId: String, runtimeId: String?, title: String) -> Unit =
         { _, _, _ -> },
     onBatchDelete: (Set<String>) -> Unit = {},
@@ -81,8 +77,6 @@ fun AppDrawerContent(
     currentSessionId: String? = null,
     /** Opens the search across every chat's messages with what was typed in the drawer's search. */
     onSearchMessages: (String) -> Unit = {},
-    activitySignals: DrawerActivitySignals = DrawerActivitySignals(),
-    onMarkActivityRead: (Set<String>) -> Unit = {},
     /** Chats waiting on an answer or finished unread, and chats running, as the inbox counts them. */
     inboxWaiting: Int = 0,
     inboxRunning: Int = 0,
@@ -99,12 +93,6 @@ fun AppDrawerContent(
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var projectSearchOpen by rememberSaveable { mutableStateOf(false) }
     var projectQuery by rememberSaveable { mutableStateOf("") }
-    val preferences = rememberActivityPreferences()
-    val options = preferences.options
-    var showOptions by remember { mutableStateOf(false) }
-    val rows = remember(recentSessions, activitySignals, options.enabled) {
-        if (options.enabled) recentSessions.map { it.withActivity(activitySignals) } else recentSessions
-    }
     val selectionMode = selectedSessionIds.isNotEmpty()
     val selectionAllPinned = allSelectedPinned(selectedSessionIds, recentSessions)
     val focusManager = LocalFocusManager.current
@@ -114,7 +102,6 @@ fun AppDrawerContent(
     // unexpectedly armed for multi-select.
     LaunchedEffect(drawerOpen) {
         if (!drawerOpen) {
-            showOptions = false
             searchQuery = ""
             projectSearchOpen = false
             projectQuery = ""
@@ -136,9 +123,6 @@ fun AppDrawerContent(
                 onSetPinned(setOf(session.id), !session.isPinned)
             },
             onRename = { renameTarget = session },
-            onSummarize = if (session.agent == com.yugahashimoto.andcode.runtime.LocalAgent.CODEX &&
-                !session.isActive && !session.summarizing && onSummarize != null
-            ) ({ onSummarize(session.id) }) else null,
             onSelect = { selectedSessionIds = setOf(session.id) },
             onArchive = { onArchiveSession(session.id) },
             onDelete = { onDeleteSession(session.id) },
@@ -159,25 +143,6 @@ fun AppDrawerContent(
         selectedSessionIds = emptySet()
     }
 
-    if (showOptions) {
-        ActivityOptionsSheet(
-            options = options,
-            onSave = {
-                preferences.save(it)
-                selectedSessionIds = emptySet()
-                if (it.clearedThrough != options.clearedThrough) showOptions = false
-            },
-            onRead = {
-                selectedSessionIds = emptySet()
-                onMarkActivityRead(
-                    recentSessions.filter { it.hasUnread || it.id in activitySignals.failures }.mapTo(mutableSetOf()) { it.id },
-                )
-                showOptions = false
-            },
-            onDismiss = { showOptions = false },
-        )
-    }
-
     Surface(
         modifier =
             modifier
@@ -187,9 +152,7 @@ fun AppDrawerContent(
         contentColor = MaterialTheme.colorScheme.onSurface,
         shape = RoundedCornerShape(topEnd = 20.dp, bottomEnd = 20.dp),
     ) {
-        val normalScroll = rememberScrollState()
-        val activityScroll = rememberScrollState()
-        val drawerScroll = if (options.enabled) activityScroll else normalScroll
+        val drawerScroll = rememberScrollState()
         // Read through derivedStateOf so the keyboard's per-frame animation only recomposes the drawer
         // when it turns visible or hidden, not on every frame.
         val ime = WindowInsets.ime
@@ -199,7 +162,7 @@ fun AppDrawerContent(
         // The search field sits below the projects and agents, so with the keyboard up it would be
         // at the very bottom with its results hidden under the keyboard: scroll it to the top while
         // typing, so the matching chats show underneath.
-        LaunchedEffect(imeVisible, searchQuery, options.enabled) {
+        LaunchedEffect(imeVisible, searchQuery) {
             if (imeVisible && searchQuery.isNotEmpty() && searchFieldTop > 0) drawerScroll.animateScrollTo(searchFieldTop)
         }
         Column(modifier = Modifier.fillMaxHeight()) {
@@ -210,37 +173,23 @@ fun AppDrawerContent(
                         .verticalScroll(drawerScroll)
                         .padding(top = 6.dp),
             ) {
-                DrawerHeader {
-                    ActivityToggle(
-                        enabled = options.enabled,
-                        attention = activitySignals.approvals.isNotEmpty() || activitySignals.questions.isNotEmpty(),
-                        onToggle = {
-                            preferences.save(options.copy(enabled = !options.enabled))
-                            selectedSessionIds = emptySet()
-                            projectSearchOpen = false
-                            projectQuery = ""
-                        },
-                        onOptions = { showOptions = true },
-                    )
-                }
+                DrawerHeader()
 
-                if (!options.enabled) {
-                    DrawerProjectsSection(
-                        workspaces = workspaces,
-                        selectedWorkspacePath = selectedWorkspacePath,
-                        collapsed = collapsedSections.contains("projects"),
-                        onToggle = { onToggleSection("projects") },
-                        onSelectProject = onSelectProject,
-                        onAddProject = { onNavigate("workspaces") },
-                        searchOpen = projectSearchOpen,
-                        onToggleSearch = {
-                            projectSearchOpen = !projectSearchOpen
-                            if (!projectSearchOpen) projectQuery = ""
-                        },
-                        projectQuery = projectQuery,
-                        onProjectQueryChange = { projectQuery = it },
-                    )
-                }
+                DrawerProjectsSection(
+                    workspaces = workspaces,
+                    selectedWorkspacePath = selectedWorkspacePath,
+                    collapsed = collapsedSections.contains("projects"),
+                    onToggle = { onToggleSection("projects") },
+                    onSelectProject = onSelectProject,
+                    onAddProject = { onNavigate("workspaces") },
+                    searchOpen = projectSearchOpen,
+                    onToggleSearch = {
+                        projectSearchOpen = !projectSearchOpen
+                        if (!projectSearchOpen) projectQuery = ""
+                    },
+                    projectQuery = projectQuery,
+                    onProjectQueryChange = { projectQuery = it },
+                )
 
                 // Only worth a switcher when there is something to switch between.
                 if (agents.size > 1) {
@@ -260,9 +209,6 @@ fun AppDrawerContent(
                     )
                 }
 
-                if (options.enabled && rows.isEmpty()) {
-                    Text(stringResource(R.string.inbox_empty_title), Modifier.padding(16.dp))
-                }
                 if (recentSessions.isNotEmpty()) {
                     Box(modifier = Modifier.onPlaced { searchFieldTop = it.positionInParent().y.toInt() }) {
                         DrawerSearchField(
@@ -318,10 +264,7 @@ fun AppDrawerContent(
                         DrawerSearchMessagesRow(query = searchQuery.trim(), onClick = { onSearchMessages(searchQuery.trim()) })
                     }
                     DrawerChatList(
-                        recentSessions = rows,
-                        options = options,
-                        drawerOpen = drawerOpen,
-                        startedAt = activitySignals.startedAt,
+                        recentSessions = recentSessions,
                         query = searchQuery,
                         selectedSessionIds = selectedSessionIds,
                         selectionMode = selectionMode,
@@ -411,9 +354,6 @@ private fun allSelectedPinned(
 
 @Composable
 private fun DrawerChatList(
-    options: ActivityOptions,
-    drawerOpen: Boolean,
-    startedAt: Map<String, Long>,
     recentSessions: List<DrawerRecentSession>,
     query: String,
     selectedSessionIds: Set<String>,
@@ -425,8 +365,6 @@ private fun DrawerChatList(
     onToggleSelection: (String) -> Unit,
     currentSessionId: String? = null,
 ) {
-    var limit by rememberSaveable { mutableIntStateOf(MAX_UNPINNED_SESSIONS) }
-    var browseLimit by rememberSaveable { mutableIntStateOf(MAX_UNPINNED_SESSIONS) }
     if (query.isNotBlank()) {
         val results = searchResults(recentSessions, query)
         if (results.totalCount == 0) {
@@ -440,8 +378,6 @@ private fun DrawerChatList(
             Column {
                 DrawerChatRows(
                     sessions = results.shown,
-                    activityView = options.enabled,
-                    startedAt = if (drawerOpen) startedAt else emptyMap(),
                     selectedSessionIds = selectedSessionIds,
                     selectionMode = selectionMode,
                     indented = false,
@@ -463,55 +399,8 @@ private fun DrawerChatList(
         return
     }
 
-    if (options.enabled) {
-        var zone by remember { mutableStateOf(ZoneId.systemDefault()) }
-        var today by remember { mutableStateOf(LocalDate.now(zone)) }
-        LaunchedEffect(drawerOpen) {
-            while (drawerOpen) {
-                zone = ZoneId.systemDefault()
-                today = LocalDate.now(zone)
-                val tomorrow = today.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
-                delay((tomorrow - System.currentTimeMillis()).coerceAtLeast(1000L))
-            }
-        }
-        val groups = remember(recentSessions, options, limit, today, zone) {
-            activityGroups(recentSessions, options, limit, today, zone)
-        }
-        if (groups.sections.isEmpty()) Text(stringResource(R.string.inbox_empty_title), Modifier.padding(16.dp))
-        groups.sections.forEach { (section, sessions) ->
-            val sectionKey = "activity_" + section.name
-            val label = when (section) {
-                ActivitySection.PRIORITY -> R.string.drawer_priority
-                ActivitySection.PINNED -> R.string.drawer_pinned
-                ActivitySection.TODAY -> R.string.drawer_today
-                ActivitySection.YESTERDAY -> R.string.drawer_yesterday
-                ActivitySection.EARLIER -> R.string.drawer_earlier
-            }
-            DrawerSectionHeader(
-                text = stringResource(label) + " (" + sessions.size + ")",
-                collapsed = sectionKey in collapsedSections,
-                onToggle = { onToggleSection(sectionKey) },
-            )
-            if (sectionKey !in collapsedSections) {
-                DrawerChatRows(
-                    sessions = sessions,
-                    activityView = true,
-                    startedAt = if (drawerOpen) startedAt else emptyMap(),
-                    selectedSessionIds = selectedSessionIds,
-                    selectionMode = selectionMode,
-                    indented = false,
-                    currentSessionId = currentSessionId,
-                    onOpenSession = onOpenSession,
-                    menuActions = menuActions,
-                    onToggleSelection = onToggleSelection,
-                )
-            }
-        }
-        OlderChatsButton(groups.remaining) { limit += MAX_UNPINNED_SESSIONS }
-        return
-    }
-
     // Older chats are one tap away rather than only reachable through search (#666).
+    var browseLimit by rememberSaveable { mutableIntStateOf(MAX_UNPINNED_SESSIONS) }
     val browsable = browsableSessions(recentSessions, browseLimit)
     val pinned = browsable.filter { it.isPinned }
     if (pinned.isNotEmpty()) {
@@ -540,6 +429,10 @@ private fun DrawerChatList(
 
     val defaultLabel = stringResource(R.string.drawer_project_default)
     Column {
+        // Grouped by project, always. The project/status switch that used to sit here made
+        // the drawer ask a question before it answered one, and the status a chat is in
+        // already shows on its own row. There is no "Recent chats" heading above the list:
+        // it is the drawer's main content, so the heading only cost height.
         groupedByProject(unpinned).forEach { (key, sessions) ->
             val sectionKey = "project_$key"
             DrawerRecentProjectHeader(
