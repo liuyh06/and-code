@@ -27,7 +27,8 @@ class DisplayFixture {
           activity = a
           val text = when(variant) {
              "code" -> "```\nexample\n```"
-             "long" -> "Selection here ".repeat(240)
+             "long" -> "Selection here ".repeat(610)
+             "image" -> "![Diagram](diagram.png)"
              "link" -> "[Example](https://example.org/)"
              else -> "Selection here"
           }
