@@ -96,4 +96,55 @@ class CodexEditTest {
         assertTrue(!codexIdleStatus("active"))
         assertTrue(!codexIdleStatus(null))
     }
+
+    private fun identified(id: String, text: String) =
+        """{"type":"userMessage","id":"$id","content":[{"type":"text","text":"$text"}]}"""
+
+    @Test
+    fun interruptedSteerRequiresFullTurnAndStableIdEvenWithLaterDuplicates() = runBlocking {
+        val initial = identified("initial", "first")
+        val reply = """{"type":"agentMessage","text":"prior reply"}"""
+        val steer = identified("steer", "same")
+        val point = codexEditPoint("source", 0, "same", messageId = "steer") { params ->
+            val full = params.getValue("itemsView").jsonPrimitive.content == "full"
+            val interrupted = if (full) turn("b", initial, reply, steer) else turn("b", initial)
+            page(turn("c", identified("later", "same")), interrupted, turn("a", user("A")))
+        }
+        assertEquals("b", point.beforeTurn)
+        assertEquals("a", point.previousTurn)
+        assertEquals(2, point.partial.size)
+        assertTrue("prior reply" in point.responseItems().toString())
+        assertTrue("same" !in point.responseItems().toString())
+    }
+
+    @Test
+    fun forkBeforeSteerDoesNotLeakLaterInputOrReply() = runBlocking {
+        val point = codexEditPoint("source", 1, "A", CodexCut.AFTER_REPLY, messageId = "first") { params ->
+            assertEquals("full", params.getValue("itemsView").jsonPrimitive.content)
+            page(turn("a", identified("first", "A"), """{"type":"agentMessage","text":"earlier"}""",
+                identified("second", "B"), """{"type":"agentMessage","text":"later"}"""))
+        }
+        assertEquals("a", point.beforeTurn)
+        assertEquals(2, point.partial.size)
+        assertTrue("earlier" in point.responseItems().toString())
+        assertTrue("later" !in point.responseItems().toString())
+    }
+
+    @Test
+    fun missingStableIdDoesNotMatchDifferentMessageWithSameText() = runBlocking {
+        val result = runCatching {
+            codexEditPoint("source", 0, "same", messageId = "missing") {
+                page(turn("a", identified("other", "same")))
+            }
+        }
+        assertTrue(result.isFailure)
+    }
+
+    @Test
+    fun regeneratedLegacyIdStillRequiresMatchingText() = runBlocking {
+        val point = codexEditPoint("source", 0, "hello", messageId = "live") {
+            page(turn("a", identified("item-1", "hello")))
+        }
+        assertEquals("a", point.beforeTurn)
+    }
 }

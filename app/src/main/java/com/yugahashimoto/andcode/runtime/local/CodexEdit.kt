@@ -16,8 +16,8 @@ internal data class CodexEditPoint(
 
 private fun JsonObject.field(name: String) = (get(name) as? JsonPrimitive)?.contentOrNull
 
-// Live ids can change to "item-N" on replay. Count from the newest end of the
-// bounded UI history, checking the source prompt before creating anything.
+// Paginated Codex threads retain the original item id. Legacy rollouts can
+// regenerate "item-N" ids on replay, so only those need a positional fallback.
 internal suspend fun codexEditPoint(
     sessionId: String,
     newerUsers: Int,
@@ -25,6 +25,7 @@ internal suspend fun codexEditPoint(
     cut: CodexCut = CodexCut.BEFORE_USER,
     anchorTurn: String? = null,
     anchorIndex: Int = 0,
+    messageId: String? = null,
     fetch: suspend (JsonObject) -> JsonObject,
 ): CodexEditPoint {
     var remaining = newerUsers
@@ -37,8 +38,10 @@ internal suspend fun codexEditPoint(
             buildJsonObject {
                 put("threadId", JsonPrimitive(sessionId))
                 put("sortDirection", JsonPrimitive("desc"))
-                put("limit", JsonPrimitive(20))
-                put("itemsView", JsonPrimitive("summary"))
+                // Summary omits steers and intermediate replies. Limit each full page
+                // because a turn can also contain large tool results and images.
+                put("limit", JsonPrimitive(3))
+                put("itemsView", JsonPrimitive("full"))
                 cursor?.let { put("cursor", JsonPrimitive(it)) }
             },
         )
@@ -59,7 +62,12 @@ internal suspend fun codexEditPoint(
             for (index in items.indices.reversed()) {
                 val item = items[index]
                 if (item.field("type") != "userMessage") continue
-                if (remaining-- > 0) {
+                val itemId = item.field("id")
+                val usePosition = anchorTurn != null || messageId == null ||
+                    itemId?.startsWith("item-") == true || messageId.startsWith("item-")
+                val selected = if (usePosition) remaining == 0 else itemId == messageId
+                remaining--
+                if (!selected) {
                     end = index
                     continue
                 }

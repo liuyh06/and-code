@@ -465,6 +465,7 @@ class CodexRuntime(
         val source = anchor?.get(1) ?: sessionId
         val point = codexEditPoint(
             source, newerUsers, original, cut, anchor?.get(2), anchor?.get(3)?.toInt() ?: 0,
+            messageId = anchorId,
         ) { call("thread/turns/list", it) }
         val result = call("thread/fork", point.forkParams(source, directory))
         val fork = threadToSession(result.getValue("thread").jsonObject)
