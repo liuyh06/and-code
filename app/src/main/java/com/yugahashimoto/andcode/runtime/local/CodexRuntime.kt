@@ -433,6 +433,43 @@ class CodexRuntime(
         return threadToSession(requireNotNull(result["thread"]?.jsonObject) { "Codex thread not found: $sessionId" })
     }
 
+    internal suspend fun editBranch(
+        sessionId: String,
+        newerUsers: Int,
+        original: String,
+        directory: String,
+        title: String?,
+    ): Pair<OpenCodeSession, String> {
+        check(activeTurnId(sessionId) == null) { "Codex is still running" }
+        val point = codexEditPoint(sessionId, newerUsers, original) { call("thread/turns/list", it) }
+        val previous = point.previousTurn ?: return createSession(title, directory) to point.context
+        val result = call(
+            "thread/fork",
+            buildJsonObject {
+                put("threadId", JsonPrimitive(sessionId))
+                put("lastTurnId", JsonPrimitive(previous))
+                put("excludeTurns", JsonPrimitive(true))
+                put("cwd", JsonPrimitive(directory))
+            },
+        )
+        val fork = threadToSession(result.getValue("thread").jsonObject)
+        check(fork.id.isNotBlank() && fork.id != sessionId)
+        server?.loadedThreads?.markLoaded(fork.id)
+        // Older servers may silently ignore lastTurnId. Never send into an unverified fork.
+        val page = call(
+            "thread/turns/list",
+            buildJsonObject {
+                put("threadId", JsonPrimitive(fork.id))
+                put("sortDirection", JsonPrimitive("desc"))
+                put("limit", JsonPrimitive(1))
+            },
+        )
+        val last = (page["data"] as? JsonArray)?.firstOrNull()?.jsonObject
+        check(last?.string("id") == previous) { "Codex could not verify the edit boundary" }
+        if (title != null) renameSession(fork.id, title)
+        return fork.copy(title = title ?: fork.title) to point.context
+    }
+
     suspend fun createSession(
         title: String?,
         directory: String,

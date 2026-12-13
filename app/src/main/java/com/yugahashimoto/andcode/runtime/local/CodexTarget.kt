@@ -128,6 +128,16 @@ class CodexTarget(
 
     override suspend fun listSessions(directory: String?): List<OpenCodeSession> = withContext(Dispatchers.IO) { runtime.listSessions() }
 
+    internal suspend fun editBranch(
+        sessionId: String,
+        newerUsers: Int,
+        original: String,
+        directory: String?,
+        title: String?,
+    ): Pair<OpenCodeSession, String> = withContext(Dispatchers.IO) {
+        runtime.editBranch(sessionId, newerUsers, original, directory ?: "/workspace", title)
+    }
+
     override suspend fun createSession(
         title: String?,
         directory: String?,

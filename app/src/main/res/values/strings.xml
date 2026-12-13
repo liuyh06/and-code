@@ -1619,4 +1619,9 @@
     <string name="run_quiet">No new output for %1$d s</string>
     <string name="run_tool">Running %1$s</string>
     <string name="run_finished">✓ Completed · %1$s</string>
+    <string name="codex_edit_info">Send in a new branch. The original chat and file changes will remain.</string>
+    <string name="codex_edit_stop">Sending will stop the current task and start a new branch. File changes will remain.</string>
+    <string name="codex_edit_text_only">Only the edited text will be sent. Original attachments are excluded.</string>
+    <string name="codex_edit_pending">Wait for the message to sync and clear any queued messages or pending attachments.</string>
+    <string name="codex_edit_send">Send in branch</string>
 </resources>

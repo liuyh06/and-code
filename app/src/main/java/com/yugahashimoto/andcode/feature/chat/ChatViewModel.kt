@@ -38,6 +38,7 @@ import com.yugahashimoto.andcode.runtime.LocalAgent
 import com.yugahashimoto.andcode.runtime.OpenCodeBackend
 import com.yugahashimoto.andcode.runtime.PermissionResponse
 import com.yugahashimoto.andcode.runtime.RuntimeTarget
+import com.yugahashimoto.andcode.runtime.local.CodexTarget
 import com.yugahashimoto.andcode.runtime.local.StagedSystemPrompt
 import com.yugahashimoto.andcode.runtime.local.VideoAttachmentHelper
 import kotlinx.coroutines.CancellationException
@@ -730,6 +731,8 @@ data class ChatUiState(
      * same handoff [partialText] uses for dictation.
      */
     val editDraft: String? = null,
+    val branchingEdit: Boolean = false,
+    val branchError: String? = null,
     /** The diff dialog open on a tapped [ChatPart.Patch] card, or null when none is open. */
     val patchDiff: PatchDiffState? = null,
 )
@@ -1352,6 +1355,7 @@ class ChatViewModel(
         directory: String? = null,
         readOnly: Boolean = false,
         initialDraft: String? = null,
+        branchHistory: List<ChatMessage>? = null,
     ) {
         val currentBackend = backend ?: return
         // A blank id is not a session: loading it would ask the runtime for `session//message` and
@@ -1404,9 +1408,9 @@ class ChatViewModel(
                 sessionTitle = title,
                 parentSession = parent,
                 isReadOnly = readOnly,
-                isLoadingHistory = true,
+                isLoadingHistory = branchHistory == null,
                 historyLoadFailed = false,
-                messages = queuedBubbles,
+                messages = branchHistory ?: queuedBubbles,
                 permissions = emptyList(),
                 pendingQuestions = emptyList(),
                 sessionDirectory = directory?.takeIf { dir -> dir.isNotBlank() },
@@ -1427,7 +1431,7 @@ class ChatViewModel(
         // Snapshotted before the load so a drain below (which removes the prompt from the queue)
         // cannot make the in-flight reload drop the bubble it had already drawn.
         val retainedQueuedTexts = heldQueuedTexts(sessionId)
-        loadSessionHistory(currentBackend, sessionId, retainedQueuedTexts, readOnly)
+        if (branchHistory == null) loadSessionHistory(currentBackend, sessionId, retainedQueuedTexts, readOnly)
     }
 
     /**
@@ -1844,6 +1848,55 @@ class ChatViewModel(
                         if (error is CancellationException) throw error
                         reportError(error)
                     }
+            }
+        }
+    }
+
+    fun resendCodexEdit(messageId: String, replacement: String) {
+        val codex = backend as? CodexTarget ?: return
+        val source = _uiState.value
+        val id = source.sessionId ?: return
+        if (source.isReadOnly || isForking || replacement.isBlank()) return
+        val users = source.messages.filter { it.isUser }
+        val index = users.indexOfFirst { it.id == messageId }
+        if (index < 0) return
+        fun stillHere() = _uiState.value.chatGeneration == source.chatGeneration && _uiState.value.sessionId == id
+        isForking = true
+        _uiState.update { it.copy(branchingEdit = true, branchError = null) }
+        viewModelScope.launch {
+            try {
+                check(source.attachments.isEmpty() && source.queuedMessages.isEmpty() && source.offlineQueue.isEmpty()) {
+                    "Finish or remove pending attachments and queued messages first."
+                }
+                if (source.isRunning) {
+                    cancelSteers(id)
+                    closeInterruptWindow(id)
+                    onSessionAborted(id)
+                    codex.abortSession(id)
+                    val stopped = withTimeoutOrNull(15_000L) {
+                        while (stillHere() && _uiState.value.isRunning) delay(100)
+                        true
+                    }
+                    check(stopped == true) { "Codex is still running. Try again after it stops." }
+                }
+                if (!stillHere()) return@launch
+                val (branch, context) = codex.editBranch(
+                    id, users.lastIndex - index, users[index].text,
+                    source.sessionDirectory ?: source.selectedWorkspacePath, formatForkedTitle(source.sessionTitle),
+                )
+                val history = codex.listMessages(branch.id).mapNotNull(::toUiMessage)
+                onSessionCreated()
+                if (!stillHere()) return@launch
+                check(!_uiState.value.isRunning && _uiState.value.attachments.isEmpty())
+                openSession(branch.id, branch.title, directory = branch.directory, branchHistory = history)
+                sendMessage(context + replacement.trim())
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                if (stillHere()) _uiState.update { it.copy(branchError = error.safeMessage("Codex edit failed")) }
+            } finally {
+                isForking = false
+                _uiState.update { it.copy(branchingEdit = false) }
             }
         }
     }

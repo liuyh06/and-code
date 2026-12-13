@@ -1816,6 +1816,11 @@ fun AndCodeApp(
                                 },
                                 onCancelQueuedMessage = chatViewModel::cancelQueuedMessage,
                                 canEditMessages = selectedRuntime?.capabilities?.editMessages == true,
+                                canBranchEdit = selectedRuntime is com.yugahashimoto.andcode.runtime.local.CodexTarget,
+                                onBranchEdit = { id, text ->
+                                    stopVoiceInput()
+                                    chatViewModel.resendCodexEdit(id, text)
+                                },
                                 onEditLastMessage = {
                                     // The edit hands the old prompt to the composer, which a running
                                     // dictation would overwrite.

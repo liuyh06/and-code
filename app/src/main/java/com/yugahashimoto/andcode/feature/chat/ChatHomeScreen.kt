@@ -63,6 +63,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Folder
@@ -91,6 +92,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -278,6 +280,8 @@ fun ChatHomeScreen(
     onCancelQueuedMessage: (String) -> Unit = {},
     /** False for a runtime that cannot delete a message server-side, so "Edit & resend" is hidden. */
     canEditMessages: Boolean = false,
+    canBranchEdit: Boolean = false,
+    onBranchEdit: (String, String) -> Unit = { _, _ -> },
     /** Removes the last user message (and its reply) and hands its text back via [state]'s edit draft. */
     onEditLastMessage: () -> Unit = {},
     /** True when an active runtime is selected so the "Fork session" action is offered. */
@@ -348,6 +352,9 @@ fun ChatHomeScreen(
     var inputValue by rememberSaveable(stateSaver = TextFieldValue.Saver) {
         mutableStateOf(TextFieldValue(""))
     }
+    var editId by rememberSaveable(state.sessionId) { mutableStateOf<String?>(null) }
+    var revised by rememberSaveable(state.sessionId) { mutableStateOf("") }
+    var attempted by rememberSaveable(state.sessionId) { mutableStateOf(false) }
     val input = inputValue.text
     val listState = rememberLazyListState()
     var showModelPicker by remember { mutableStateOf(false) }
@@ -702,6 +709,15 @@ fun ChatHomeScreen(
                                                 canFork = canForkSessions && !state.isReadOnly &&
                                                     !state.isRunning && state.sessionId != null,
                                                 onFork = { onForkSession(copyable.id) },
+                                                onEdit = if (canBranchEdit && entry is TimelineEntry.UserMessage &&
+                                                    !state.isReadOnly && state.sessionId != null && !state.isLoadingHistory
+                                                ) {
+                                                    {
+                                                        revised = entry.message.text
+                                                        attempted = false
+                                                        editId = entry.message.id
+                                                    }
+                                                } else null,
                                                 onCopy = {
                                                     clipboardManager.setText(AnnotatedString(it))
                                                     haptics.perform(HapticEvent.TICK)
@@ -1072,6 +1088,46 @@ fun ChatHomeScreen(
 
     state.patchDiff?.let { patchDiff ->
         ChatDiffDialog(state = patchDiff, onDismiss = onDismissPatchDiff)
+    }
+
+    if (canBranchEdit && !state.isReadOnly) editId?.let { id ->
+        val busy = state.branchingEdit
+        val message = messagesById[id]
+        val blocked = state.attachments.isNotEmpty() || state.queuedMessages.isNotEmpty() || state.offlineQueue.isNotEmpty()
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { if (!busy) editId = null },
+            title = { Text(stringResource(R.string.action_edit_message)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(stringResource(if (state.isRunning) R.string.codex_edit_stop else R.string.codex_edit_info))
+                    OutlinedTextField(
+                        value = revised,
+                        onValueChange = { revised = it },
+                        enabled = !busy,
+                        modifier = Modifier.fillMaxWidth().testTag("codex-edit-text"),
+                        minLines = 3,
+                        maxLines = 7,
+                    )
+                    if (message?.attachments?.isNotEmpty() == true) Text(stringResource(R.string.codex_edit_text_only))
+                    if (blocked || message == null) Text(stringResource(R.string.codex_edit_pending))
+                    if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+                    if (attempted) state.branchError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !busy && !blocked && message != null && revised.isNotBlank() && state.isConnected,
+                    onClick = {
+                        attempted = true
+                        onSaveDraft(state.sessionId ?: return@TextButton, inputValue.text)
+                        onBranchEdit(id, revised)
+                    },
+                ) { Text(stringResource(R.string.codex_edit_send)) }
+            },
+            dismissButton = {
+                TextButton(enabled = !busy, onClick = { editId = null }) { Text(stringResource(R.string.cancel)) }
+            },
+        )
     }
 
     showActionSheet?.let { target ->
@@ -1884,6 +1940,7 @@ private fun MessageShortcuts(
     text: String,
     canFork: Boolean,
     onFork: () -> Unit,
+    onEdit: (() -> Unit)?,
     onCopy: (String) -> Unit,
 ) {
     var copies by remember { mutableStateOf(0) }
@@ -1914,6 +1971,11 @@ private fun MessageShortcuts(
                     Modifier.size(18.dp),
                     tint = if (copies > 0) MaterialTheme.colorScheme.primary else tint,
                 )
+            }
+        }
+        if (onEdit != null) {
+            IconButton(onClick = onEdit, modifier = Modifier.testTag("codex-edit")) {
+                Icon(Icons.Default.Edit, stringResource(R.string.action_edit_message), Modifier.size(18.dp), tint)
             }
         }
     }
