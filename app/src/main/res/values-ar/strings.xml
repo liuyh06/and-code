@@ -159,7 +159,7 @@
     <string name="home_assistant">المساعد الرئيسي</string>
     <string name="set_default_assistant">تعيين كمساعد رقمي افتراضي</string>
     <string name="voice">الصوت</string>
-    <string name="mic_permission_required">مطلوب إذن الميكروفون لميزات الصوت</string>
+    <string name="mic_permission_required">يلزم إذن الميكروفون (RECORD_AUDIO) للإدخال الصوتي</string>
     <string name="voice_response">قراءة الردود بصوت عالٍ</string>
     <string name="continuous_conversation">محادثة مستمرة</string>
     <string name="auto_start_mic">بدء الاستماع مرة أخرى بعد كل رد</string>
@@ -472,7 +472,11 @@
     <string name="tts_error_code">خطأ في الكلام: %1$d</string>
     <string name="speech_error_audio">خطأ صوتي</string>
     <string name="speech_error_client">خطأ في العميل</string>
-    <string name="speech_error_permissions">إذن مفقود</string>
+    <string name="speech_error_permissions">إذن الميكروفون (RECORD_AUDIO) مفقود</string>
+    <string name="speech_error_permissions_recognizer_rejected">تم منح إذن الميكروفون لـ AndCode، لكن خدمة التعرف على الصوت (%1$s) رفضت الإدخال الصوتي. اسمح بالوصول إلى الميكروفون لهذه الخدمة، أو اختر خدمة إدخال صوتي مختلفة في إعدادات Android.</string>
+    <string name="speech_error_permissions_self_recognizer">AndCode هو خدمة التعرف على الصوت الافتراضية في Android، لذا ستتم معالجة الإدخال الصوتي بواسطة AndCode نفسه، الذي ليس لديه محرك للتعرف على الصوت. اختر خدمة إدخال صوتي مختلفة في إعدادات Android.</string>
+    <string name="speech_error_permission_permanently_denied">تم رفض إذن الميكروفون (RECORD_AUDIO) نهائيًا. اسمح به في إعدادات Android لاستخدام الإدخال الصوتي.</string>
+    <string name="speech_error_open_recognizer_settings">فتح إعدادات الميكروفون</string>
     <string name="speech_error_network">خطأ في الشبكة</string>
     <string name="speech_error_network_timeout">انتهاء مهلة الشبكة</string>
     <string name="speech_error_no_match">تعذر التعرف على الكلام</string>
@@ -1664,4 +1668,18 @@
     <string name="diagnostics_android">Android</string>
     <string name="diagnostics_share_button">مشاركة التشخيص</string>
     <string name="diagnostics_share_subject">تشخيص AndCode</string>
+
+    <string name="codex_hooks_title">خطافات Codex</string>
+    <string name="codex_hooks_review_hint">شغّل %1$s في طرفية هذا المشروع واستخدم %2$s لمراجعة الخطافات أو تغيير حالة الثقة.</string>
+    <string name="codex_hooks_unavailable">لا تدعم بيئة تشغيل Codex هذه عرض قائمة الخطافات.</string>
+    <string name="codex_hooks_load_failed">تعذّر تحميل خطافات Codex. جرّب التحديث.</string>
+    <string name="codex_hooks_empty">لا توجد خطافات لهذا المشروع.</string>
+    <string name="codex_hooks_source">المصدر (%1$s): %2$s</string>
+    <string name="codex_hooks_timeout">المهلة: %1$d ث</string>
+    <string name="codex_hooks_async">غير متزامن</string>
+    <string name="codex_hooks_trust">الثقة: %1$s</string>
+    <string name="codex_hooks_trusted">موثوق</string>
+    <string name="codex_hooks_untrusted">غير موثوق</string>
+    <string name="codex_hooks_modified">معدّل</string>
+    <string name="codex_hooks_managed">مُدار</string>
 </resources>

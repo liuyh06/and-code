@@ -163,6 +163,18 @@ class WorkspaceFoldersTest {
         assertFalse(WorkspaceFolders.isInsideWorkspaceRoot("/root/app"))
     }
 
+    @Test
+    fun `visibleWorkspaces keeps a runtime's dot-config project, since only local runtimes drop sandbox state`() {
+        val visible =
+            WorkspaceFolders.visibleWorkspaces(
+                runtimeWorkspaces = listOf(ref("/root/.config/dotfiles"), ref("/workspace/app")),
+                registered = emptyList(),
+                hidden = emptySet(),
+            )
+
+        assertEquals(listOf("/root/.config/dotfiles", "/workspace/app"), visible.map { it.path })
+    }
+
     private companion object {
         const val APP = "/workspace/app"
     }

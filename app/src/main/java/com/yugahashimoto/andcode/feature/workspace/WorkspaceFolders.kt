@@ -66,6 +66,8 @@ object WorkspaceFolders {
     ): List<WorkspaceRef> {
         val byPath = linkedMapOf<String, WorkspaceRef>()
         registered.forEach { byPath[it.path] = it }
+        // The local runtimes already drop their own sandbox state directories; a remote
+        // runtime's list is taken as is, since those paths can be real projects there.
         runtimeWorkspaces.forEach { ref ->
             val existing = byPath[ref.path]
             byPath[ref.path] =
