@@ -708,4 +708,72 @@ class CodexHistoryTest {
             assertTrue(backfill.listMessages("thr-new").isEmpty())
             assertEquals(0, calls)
         }
+
+    private fun prompt(id: String) = parseObject(
+        """{"turnId":"$id","item":{"type":"userMessage","id":"u-$id","content":[{"type":"text","text":"$id"}]}}""",
+    )
+
+    private fun reply(id: String, text: String) = parseObject(
+        """{"turnId":"$id","item":{"type":"agentMessage","id":"m-$id","text":"$text"}}""",
+    )
+
+    @Test
+    fun restartRecoversGapAndTailEvenWhenCacheIsNonempty() = runBlocking {
+        val cached = listOf(prompt("a"), reply("a", "A"), prompt("c"), reply("c", "C"))
+        val full = cached.take(2) + prompt("b") + reply("b", "B") + cached.drop(2) + prompt("d") + reply("d", "D")
+        val store = newStore()
+        codexHistoryMessages("s", cached).forEach { store.upsert("s", it) }
+        store.flush()
+        var reads = 0
+        val history = CodexHistoryBackfill(
+            messageStore = newStore(),
+            isTurnInFlight = { false },
+            fetchPage = {
+                reads++
+                parseObject("""{"data":[${full.asReversed().joinToString()}]}""")
+            },
+        )
+        val expected = listOf("a", "A", "b", "B", "c", "C", "d", "D")
+        repeat(2) { assertEquals(expected, history.listMessages("s").map { it.text }) }
+        assertEquals(1, reads)
+        assertEquals(expected, newStore().list("s").map { it.text })
+    }
+
+    @Test
+    fun localBranchAndStreamedTextSurviveShorterServerReplay() {
+        val cached = codexHistoryMessages("s", listOf(prompt("a"), reply("a", "A"), prompt("branch"), reply("b", "part")))
+        val history = codexHistoryMessages("s", listOf(prompt("a"), reply("a", "A"), reply("b", "pa")))
+        assertEquals(listOf("a", "A", "branch", "part"), recoverCodexMessages(cached, history).map { it.text })
+    }
+
+    @Test
+    fun checkpointPreservesDeltasAndFinalItemReplacesThem() {
+        val parser = CodexItemParser()
+        val store = newStore()
+        for (chunk in listOf("hel", "lo")) {
+            val body = parseObject("""{"turnId":"a","itemId":"m-a","delta":"$chunk"}""")
+            val item = parser.handleNotification("s", "item/agentMessage/delta", body).messages.single()
+            store.upsert("s", item)
+        }
+        store.flush()
+        assertEquals("hello", newStore().list("s").single().text)
+        val complete = parser.handleNotification("s", "item/completed", reply("a", "hello!")).messages.single()
+        assertEquals("hello!", complete.text)
+        assertEquals(1, complete.parts.size)
+    }
+
+    @Test
+    fun newerStreamWinsWhenRecoveryIsStillReading() = runBlocking {
+        val store = newStore()
+        store.upsert("s", codexHistoryMessages("s", listOf(prompt("a"))).single())
+        val history = CodexHistoryBackfill(
+            messageStore = store,
+            isTurnInFlight = { false },
+            fetchPage = {
+                store.upsert("s", codexHistoryMessages("s", listOf(reply("a", "live"))).single())
+                parseObject("""{"data":[${reply("a", "old")}]}""")
+            },
+        )
+        assertEquals(listOf("a", "live"), history.listMessages("s").map { it.text })
+    }
 }

@@ -134,8 +134,77 @@ private fun mergeHistoryTime(
 }
 
 /**
- * Backfills [messageStore] from Codex's `thread/items/list` when a thread has no locally cached
- * messages (for example, conversations started in the terminal or transferred from another device).
+ * Fill gaps even when an interrupted turn is followed by newer cached messages.
+ * Stable ids align the two transcripts, retaining injected branch items that only
+ * exist in AndCode and any older prefix outside the server's bounded page window.
+ */
+internal fun recoverCodexMessages(
+    cached: List<OpenCodeMessage>,
+    replay: List<OpenCodeMessage>,
+): List<OpenCodeMessage> {
+    if (cached.isEmpty()) return replay
+    if (replay.isEmpty()) return cached
+    val positions = cached.withIndex().associate { it.value.info.id to it.index }.toMutableMap()
+    // Legacy rollouts regenerate user ids. Use the stable following assistant
+    // turn as a second anchor so two identical prompts stay distinct.
+    for ((i, remote) in replay.withIndex()) {
+        if (remote.info.role != "user" || !remote.info.id.startsWith("item-") || remote.info.id in positions) continue
+        val next = replay.getOrNull(i + 1) ?: continue
+        if (next.info.role != "assistant") continue
+        val index = (positions[next.info.id] ?: continue) - 1
+        val local = cached.getOrNull(index) ?: continue
+        if (local.info.role == "user" && local.text == remote.text && !local.info.id.startsWith("partial-origin:")) {
+            positions[remote.info.id] = index
+        }
+    }
+    val common = replay.mapNotNull { positions[it.info.id] }
+    val matched = common.toSet()
+    val output = mutableListOf<OpenCodeMessage>()
+    var cursor = 0
+    fun keepLocal(until: Int) {
+        while (cursor < until) {
+            if (cursor !in matched) output.add(cached[cursor])
+            cursor++
+        }
+    }
+    keepLocal(common.firstOrNull() ?: cached.size)
+    for (remote in replay) {
+        val index = positions[remote.info.id]
+        if (index == null) {
+            while (cursor < cached.size && cursor !in matched) {
+                val key = cached[cursor].info.id
+                if (!key.startsWith("partial-origin:") && !key.startsWith("codex-turn-partial-")) break
+                output.add(cached[cursor++])
+            }
+            output.add(remote)
+            continue
+        }
+        keepLocal(index)
+        cursor = maxOf(cursor, index + 1)
+        val local = cached[index]
+        if (local.info.role == "user") {
+            output.add(local)
+            continue
+        }
+        val parts = local.parts.associateBy { it.id }
+        if (remote.parts.any { it.id?.startsWith("item-") == true } && local.parts.none { it.id?.startsWith("item-") == true }) {
+            output.add(if (local.text.length > remote.text.length) local else remote)
+            continue
+        }
+        val recovered = remote.parts.map { part ->
+            val saved = parts[part.id]
+            if (saved != null && part.type == "text" && saved.text.orEmpty().startsWith(part.text.orEmpty())) saved else part
+        }
+        val ids = recovered.mapTo(mutableSetOf()) { it.id }
+        val time = local.info.time.copy(completed = local.info.time.completed ?: remote.info.time.completed)
+        output.add(local.copy(info = local.info.copy(time = time), parts = recovered + local.parts.filterNot { it.id in ids }))
+    }
+    keepLocal(cached.size)
+    return output
+}
+
+/**
+ * Reconciles [messageStore] with Codex history on first access after each process start.
  *
  * Threads with a turn in flight in AndCode are skipped because the live notification stream owns
  * them. Threads that Codex confirms have no items are remembered per process so opening an empty
@@ -158,7 +227,7 @@ internal class CodexHistoryBackfill(
     private val maxPages: Int = DEFAULT_MAX_PAGES,
     private val fetchTimeoutMillis: Long = FETCH_TIMEOUT_MILLIS,
 ) {
-    private val emptySessions = ConcurrentHashMap.newKeySet<String>()
+    private val syncedSessions = ConcurrentHashMap.newKeySet<String>()
     private val locks = ConcurrentHashMap<String, Mutex>()
 
     suspend fun listMessages(sessionId: String): List<OpenCodeMessage> =
@@ -178,19 +247,20 @@ internal class CodexHistoryBackfill(
 
     /** Marks [sessionId] as having no server-side history, e.g. a thread this process just created. */
     fun markEmpty(sessionId: String) {
-        emptySessions += sessionId
+        syncedSessions += sessionId
     }
 
     private suspend fun listMessagesLocked(sessionId: String): List<OpenCodeMessage> {
         val stored = messageStore.list(sessionId)
-        if (stored.isNotEmpty() || isTurnInFlight(sessionId) || sessionId in emptySessions) {
+        if (isTurnInFlight(sessionId) || sessionId in syncedSessions) {
             return stored
         }
         val entries =
             try {
                 // Bounded while the lock is held: an unanswered read would otherwise block every
                 // later read of this transcript.
-                withTimeoutOrNull(fetchTimeoutMillis) { fetchEntries(sessionId) }
+                val budget = if (stored.isEmpty()) fetchTimeoutMillis else minOf(fetchTimeoutMillis, 15_000L)
+                withTimeoutOrNull(budget) { fetchEntries(sessionId) }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Throwable) {
@@ -204,21 +274,18 @@ internal class CodexHistoryBackfill(
         // Re-check after suspending: a live turn may have started or populated the store while the
         // RPC was in flight, in which case the live stream owns the transcript.
         val current = messageStore.list(sessionId)
-        if (current.isNotEmpty() || isTurnInFlight(sessionId)) {
+        if (current != stored || isTurnInFlight(sessionId)) {
             return current
         }
-        val messages = codexHistoryMessages(sessionId, entries)
-        if (messages.isEmpty()) {
-            emptySessions += sessionId
-            return emptyList()
+        val recovered = recoverCodexMessages(stored, codexHistoryMessages(sessionId, entries))
+        if (!isTurnInFlight(sessionId) && messageStore.restoreIfUnchanged(sessionId, stored, recovered)) {
+            syncedSessions += sessionId
         }
-        messages.forEach { message -> messageStore.upsert(sessionId, message) }
-        messageStore.flush()
         return messageStore.list(sessionId)
     }
 
     fun forget(sessionId: String) {
-        emptySessions -= sessionId
+        syncedSessions -= sessionId
     }
 
     private suspend fun fetchEntries(sessionId: String): List<JsonObject> =
