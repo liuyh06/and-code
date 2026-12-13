@@ -4,8 +4,10 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -25,11 +27,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.Image as ImageIcon
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -83,12 +85,11 @@ import com.yugahashimoto.andcode.runtime.PermissionResponse
 import com.yugahashimoto.andcode.ui.theme.AppShapes
 import com.yugahashimoto.andcode.ui.theme.CodeFontFamily
 import com.yugahashimoto.andcode.ui.theme.LocalThemeColors
-import com.yugahashimoto.andcode.ui.theme.Spacing
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-import androidx.compose.material.icons.filled.Image as ImageIcon
+import com.yugahashimoto.andcode.ui.theme.Spacing
 
 private val TOOL_CALL_ECHO_REGEX =
     Regex("""Called the [A-Za-z][A-Za-z ]*? tool with the following input: \{(?:[^{}]|\{[^{}]*\})*\}""")
@@ -478,7 +479,7 @@ private fun InlineText(
     // Agent-authored Markdown can contain file:// links: the default UriHandler would
     // forward those to another app and crash with FileUriExposedException (issue #300).
     ProvideSafeUriHandler {
-        SelectionContainer {
+        MessageSelection {
             // Resolve paragraph direction from the content (first-strong heuristic) instead of
             // the app layout direction, so mixed Arabic/English text (issue #341) is not laid out
             // with a forced base direction that visually reverses line starts and ends.
@@ -545,7 +546,9 @@ private fun LinkedText(
     // Same file:// guard as InlineText above (issue #300).
     ProvideSafeUriHandler {
         // Content-based paragraph direction for mixed RTL/LTR input (issue #341).
-        Text(text = annotated, style = style.copy(textDirection = TextDirection.Content))
+        MessageSelection {
+            Text(text = annotated, style = style.copy(textDirection = TextDirection.Content))
+        }
     }
 }
 
@@ -700,15 +703,19 @@ private fun MarkdownText(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun CodeBlockView(code: String) {
+    val actions = LocalMessageActions.current
+    val modifier =
+        if (actions == null) Modifier else Modifier.combinedClickable(onClick = {}, onLongClick = actions)
     val clipboard = LocalClipboardManager.current
     val context = LocalContext.current
     // Code fences can hold generated output of any size. Show a bounded slice, but copy the full
     // `code` from the button below.
     val boundedCode = remember(code) { boundTextForDisplay(code) }
     Surface(
-        modifier = Modifier.fillMaxWidth().then(LocalCodeBlockActions.current),
+        modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(10.dp),
         color = MaterialTheme.colorScheme.surface,
         contentColor = MaterialTheme.colorScheme.onSurface,
@@ -998,13 +1005,11 @@ internal fun ChatDisplayShortenedNote() {
 
 @Composable
 private fun MessageFooter(entry: TimelineEntry.Footer) {
-    val minutes = entry.durationMs / 60_000L
-    val durationLabel =
-        when {
-            entry.durationMs <= 0L -> null
-            minutes < 1L -> stringResource(R.string.chat_response_duration_under_minute)
-            else -> stringResource(R.string.chat_response_duration, minutes)
-        }
+    val durationLabel = if (entry.durationMs > 0L) {
+        stringResource(R.string.run_finished, runDuration(entry.durationMs / 1000))
+    } else {
+        null
+    }
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,

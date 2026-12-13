@@ -25,12 +25,12 @@ class ChatSelectionInstrumentedTest {
 
     private fun showMessage(
         text: String,
-        isUser: Boolean = false,
+        readOnly: Boolean = false,
     ) {
-        val reply = ChatMessage(isUser = isUser, parts = listOf(ChatPart.Text("part", text)))
+        val reply = ChatMessage(isUser = false, parts = listOf(ChatPart.Text("part", text)))
         composeRule.setContent {
             ChatHomeScreen(
-                state = ChatUiState(messages = listOf(reply)),
+                state = ChatUiState(messages = listOf(reply), isReadOnly = readOnly),
                 providers = emptyList(),
                 agents = emptyList(),
                 selectedProviderId = null,
@@ -56,12 +56,6 @@ class ChatSelectionInstrumentedTest {
     }
 
     @Test
-    fun longPressOnUserMessageOpensActions() {
-        showMessage("Question", isUser = true)
-        assertLongPressOpensActions("Question")
-    }
-
-    @Test
     fun longPressOnCodeOpensActions() {
         showMessage("```\nexample\n```")
         assertLongPressOpensActions("example")
@@ -75,7 +69,7 @@ class ChatSelectionInstrumentedTest {
     @Test
     fun tappingEmptyTimelineDismissesReplySelection() {
         val text = "Selection here"
-        showMessage(text)
+        showMessage(text, readOnly = true)
         // The floating ActionMode belongs to a separate Android window, outside Compose semantics.
         val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
         val original = automation.serviceInfo

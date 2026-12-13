@@ -64,9 +64,12 @@ import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.ForkRight
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.PendingActions
@@ -91,6 +94,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -280,6 +284,8 @@ fun ChatHomeScreen(
     onCancelQueuedMessage: (String) -> Unit = {},
     /** False for a runtime that cannot delete a message server-side, so "Edit & resend" is hidden. */
     canEditMessages: Boolean = false,
+    canBranchEdit: Boolean = false,
+    onBranchEdit: (String, String) -> Unit = { _, _ -> },
     /** Removes the last user message (and its reply) and hands its text back via [state]'s edit draft. */
     onEditLastMessage: () -> Unit = {},
     /** True when an active runtime is selected so the "Fork session" action is offered. */
@@ -350,6 +356,11 @@ fun ChatHomeScreen(
     var inputValue by rememberSaveable(stateSaver = TextFieldValue.Saver) {
         mutableStateOf(TextFieldValue(""))
     }
+    var editId by rememberSaveable(state.sessionId) { mutableStateOf<String?>(null) }
+    var revised by rememberSaveable(state.sessionId) { mutableStateOf("") }
+    var attempted by rememberSaveable(state.sessionId) { mutableStateOf(false) }
+    var quote by rememberSaveable(state.sessionId, state.chatGeneration) { mutableStateOf<String?>(null) }
+    var quoteSource by rememberSaveable(state.sessionId, state.chatGeneration) { mutableStateOf<String?>(null) }
     val input = inputValue.text
     val listState = rememberLazyListState()
     var showModelPicker by remember { mutableStateOf(false) }
@@ -360,11 +371,17 @@ fun ChatHomeScreen(
     var scrollAnchor by remember { mutableStateOf(ChatScrollAnchor()) }
     var programmaticScroll by remember { mutableStateOf(false) }
     LaunchedEffect(state.sessionId) { scrollAnchor = ChatScrollAnchor() }
+    val focusManager = LocalFocusManager.current
+    var timelineFocused by remember { mutableStateOf(false) }
+    val dismissSelection = {
+        if (timelineFocused) focusManager.clearFocus()
+    }
     var showActionSheet by remember { mutableStateOf<MessageActionTarget?>(null) }
     var activityGroupId by remember { mutableStateOf<String?>(null) }
     var selectedImage by remember { mutableStateOf<ChatImageSource?>(null) }
     var legacyDownload by remember { mutableStateOf<ChatImageSource?>(null) }
     val timelineEntries = remember(state.messages) { groupConversationTimeline(state.messages) }
+    val messagesById = remember(state.messages) { state.messages.associateBy { it.id } }
     val clipboardManager = LocalClipboardManager.current
     val haptics = rememberHaptics()
     val coroutineScope = rememberCoroutineScope()
@@ -656,11 +673,6 @@ fun ChatHomeScreen(
                             },
                         )
                     else -> {
-                        val focusManager = LocalFocusManager.current
-                        var timelineFocused by remember { mutableStateOf(false) }
-                        val dismissSelection = {
-                            if (timelineFocused) focusManager.clearFocus()
-                        }
                         LazyColumn(
                             state = listState,
                             modifier =
@@ -704,36 +716,76 @@ fun ChatHomeScreen(
                                         is TimelineEntry.Error -> null
                                         is TimelineEntry.Footer -> null
                                     }
-                                val actions =
-                                    if (copyable == null) {
-                                        Modifier
-                                    } else {
-                                        Modifier.combinedClickable(
-                                            onClick = dismissSelection,
-                                            onLongClick = { showActionSheet = copyable },
-                                        )
+                                Column(Modifier.fillMaxWidth()) {
+                                    Box(Modifier.fillMaxWidth()) {
+                                        // Keep whole-message actions behind the content. A parent long-click
+                                        // also fires when SelectionContainer handles the same press (#696).
+                                        if (copyable != null) {
+                                            Box(
+                                                Modifier
+                                                    .matchParentSize()
+                                                    .combinedClickable(
+                                                        onClick = dismissSelection,
+                                                        onLongClick = { showActionSheet = copyable },
+                                                    ),
+                                            )
+                                        }
+                                        val onQuote: ((String) -> Unit)? =
+                                            if (state.isReadOnly || copyable == null) {
+                                                null
+                                            } else {
+                                                { selected ->
+                                                    quote = selected
+                                                    quoteSource = entry.id
+                                                    dismissSelection()
+                                                }
+                                            }
+                                        val onActions: (() -> Unit)? =
+                                            copyable?.let { target ->
+                                                {
+                                                    dismissSelection()
+                                                    showActionSheet = target
+                                                }
+                                            }
+                                        CompositionLocalProvider(
+                                            LocalQuoteSelection provides onQuote,
+                                            LocalMessageActions provides onActions,
+                                        ) {
+                                            TimelineEntryRow(
+                                                entry,
+                                                onOpenActivity = { activityGroupId = it },
+                                                onOpenSubagent = onOpenSubagent,
+                                                onImageClick = { selectedImage = it },
+                                                onPreviewRequested = { url -> onPreviewRequested(PreviewTarget.Url(url)) },
+                                                onOpenProviderSettings = onOpenProviderSettings,
+                                            )
+                                        }
                                     }
-                                val isReply = entry is TimelineEntry.Body
-                                Box(if (isReply) Modifier.fillMaxWidth() else actions) {
-                                    // A parent long-click competes with SelectionContainer (#696).
-                                    // Handle gaps behind reply text, but keep actions on opaque code blocks.
-                                    if (isReply) Box(Modifier.matchParentSize().then(actions))
-                                    MessageSelectionToolbar(
-                                        enabled = isReply,
-                                        codeBlockActions = actions,
-                                        onMessageActions = {
-                                            dismissSelection()
-                                            showActionSheet = copyable
-                                        },
-                                    ) {
-                                        TimelineEntryRow(
-                                            entry,
-                                            onOpenActivity = { activityGroupId = it },
-                                            onOpenSubagent = onOpenSubagent,
-                                            onImageClick = { selectedImage = it },
-                                            onPreviewRequested = { url -> onPreviewRequested(PreviewTarget.Url(url)) },
-                                            onOpenProviderSettings = onOpenProviderSettings,
-                                        )
+                                    if (copyable != null) {
+                                        val message = messagesById[copyable.id]
+                                        val lastText = message?.parts?.lastOrNull { it is ChatPart.Text && it.text.isNotBlank() }
+                                        if (entry !is TimelineEntry.Body || entry.part === lastText) {
+                                            MessageShortcuts(
+                                                user = entry is TimelineEntry.UserMessage,
+                                                text = message?.text ?: copyable.text,
+                                                canFork = canForkSessions && !state.isReadOnly &&
+                                                    !state.isRunning && state.sessionId != null,
+                                                onFork = { onForkSession(copyable.id) },
+                                                onEdit = if (canBranchEdit && entry is TimelineEntry.UserMessage &&
+                                                    !state.isReadOnly && state.sessionId != null && !state.isLoadingHistory
+                                                ) {
+                                                    {
+                                                        revised = entry.message.text
+                                                        attempted = false
+                                                        editId = entry.message.id
+                                                    }
+                                                } else null,
+                                                onCopy = {
+                                                    clipboardManager.setText(AnnotatedString(it))
+                                                    haptics.perform(HapticEvent.TICK)
+                                                },
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -751,7 +803,7 @@ fun ChatHomeScreen(
                                 // The runtime is waiting out a provider failure. Saying so beats a
                                 // "Processing" label that reads the same as a model that is just slow.
                                 item(key = "retry") { ChatRetryCard(retry = state.retry) }
-                            } else if (state.isRunning && timelineEntries.isNotEmpty()) {
+                            } else if (state.isReadOnly && state.isRunning && timelineEntries.isNotEmpty()) {
                                 item(key = "processing") {
                                     Text(
                                         text = stringResource(R.string.processing),
@@ -841,44 +893,44 @@ fun ChatHomeScreen(
                 )
             }
 
-            when (val preview = previewState) {
-                is PreviewUiState.Active ->
-                    key(preview.target.key) {
-                        ChatPreviewCard(
-                            target = preview.target,
-                            isForeground = isForeground,
-                            workspaceDir = previewWorkspaceDir,
-                            onMinimize = onPreviewMinimize,
-                            onExpand = onExpandPreview,
-                            onClose = onClosePreview,
-                            agentControlEnabled = agentControlEnabled,
-                            onEnableAgentControl = onEnableAgentControl,
-                            modifier = Modifier.padding(bottom = 6.dp),
-                        )
-                    }
-                PreviewUiState.None ->
-                    if (previewTargets.isNotEmpty()) {
-                        PreviewReopenBar(
-                            targets = previewTargets,
-                            onSelect = onPreviewRequested,
-                            modifier = Modifier.padding(bottom = 6.dp),
-                        )
-                    }
-                is PreviewUiState.Collapsed ->
-                    // Sits directly above the message field, bottom-right, where it is easy to reach
-                    // and clearly visible against the composer.
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
-                        horizontalArrangement = Arrangement.End,
-                    ) {
-                        FloatingPreviewButton(onClick = onPreviewRestore)
-                    }
-            }
+            ChatPreviewSection(
+                previewState = previewState,
+                previewTargets = previewTargets,
+                isForeground = isForeground,
+                previewWorkspaceDir = previewWorkspaceDir,
+                agentControlEnabled = agentControlEnabled,
+                onEnableAgentControl = onEnableAgentControl,
+                onPreviewRequested = onPreviewRequested,
+                onPreviewMinimize = onPreviewMinimize,
+                onPreviewRestore = onPreviewRestore,
+                onExpandPreview = onExpandPreview,
+                onClosePreview = onClosePreview,
+            )
 
             if (!runtimeNotReady && state.isReadOnly) {
                 SubagentReadOnlyBar()
             } else if (!runtimeNotReady) {
+                if (state.isRunning || state.permissions.isNotEmpty() || state.pendingQuestions.isNotEmpty()) {
+                    RunIndicator(state)
+                }
+                quote?.let { text ->
+                    QuotePreview(
+                        text = text,
+                        onLocate = {
+                            val index = timelineEntries.indexOfFirst { it.id == quoteSource }
+                            if (index >= 0) {
+                                scrollAnchor = scrollAnchor.copy(stickToBottom = false)
+                                coroutineScope.launch { listState.animateScrollToItem(index) }
+                            }
+                        },
+                        onRemove = {
+                            quote = null
+                            quoteSource = null
+                        },
+                    )
+                }
                 ChatComposer(
+                    hasQuote = quote != null,
                     inputValue = inputValue,
                     onInputValueChange = {
                         inputValue = it
@@ -886,13 +938,16 @@ fun ChatHomeScreen(
                     },
                     isRunning = state.isRunning,
                     onSend = { mode ->
-                        if (input.isNotBlank() || state.attachments.isNotEmpty()) {
+                        if (quote != null || input.isNotBlank() || state.attachments.isNotEmpty()) {
+                            val outgoing = quotedPrompt(quote, input)
                             haptics.perform(HapticEvent.CONFIRM)
                             if (mode == null || onSendWithBehavior == null) {
-                                onSendMessage(input)
+                                onSendMessage(outgoing)
                             } else {
-                                onSendWithBehavior(input, mode)
+                                onSendWithBehavior(outgoing, mode)
                             }
+                            quote = null
+                            quoteSource = null
                             inputValue = TextFieldValue("")
                             showSlashCommands = false
                         }
@@ -1097,8 +1152,53 @@ fun ChatHomeScreen(
         ChatDiffDialog(state = patchDiff, onDismiss = onDismissPatchDiff)
     }
 
+    if (canBranchEdit && !state.isReadOnly) editId?.let { id ->
+        val busy = state.branchingEdit
+        val message = messagesById[id]
+        val blocked = state.attachments.isNotEmpty() || state.queuedMessages.isNotEmpty() || state.offlineQueue.isNotEmpty()
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { if (!busy) editId = null },
+            title = { Text(stringResource(R.string.action_edit_message)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(stringResource(if (state.isRunning) R.string.codex_edit_stop else R.string.codex_edit_info))
+                    OutlinedTextField(
+                        value = revised,
+                        onValueChange = { revised = it },
+                        enabled = !busy,
+                        modifier = Modifier.fillMaxWidth().testTag("codex-edit-text"),
+                        minLines = 3,
+                        maxLines = 7,
+                    )
+                    if (message?.attachments?.isNotEmpty() == true) Text(stringResource(R.string.codex_edit_text_only))
+                    if (blocked || message == null) Text(stringResource(R.string.codex_edit_pending))
+                    if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+                    if (attempted) state.branchError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !busy && !blocked && message != null && revised.isNotBlank() && state.isConnected,
+                    onClick = {
+                        attempted = true
+                        onSaveDraft(state.sessionId ?: return@TextButton, inputValue.text)
+                        onBranchEdit(id, revised)
+                    },
+                ) { Text(stringResource(R.string.codex_edit_send)) }
+            },
+            dismissButton = {
+                TextButton(enabled = !busy, onClick = { editId = null }) { Text(stringResource(R.string.cancel)) }
+            },
+        )
+    }
+
     showActionSheet?.let { target ->
-        ModalBottomSheet(onDismissRequest = { showActionSheet = null }) {
+        ModalBottomSheet(
+            onDismissRequest = {
+                dismissSelection()
+                showActionSheet = null
+            },
+        ) {
             Column(modifier = Modifier.padding(bottom = 32.dp)) {
                 DropdownMenuItem(
                     text = { Text(stringResource(R.string.action_copy)) },
@@ -1116,7 +1216,7 @@ fun ChatHomeScreen(
                         showActionSheet = null
                     },
                 )
-                if (canForkSessions && !state.isReadOnly && !state.isRunning) {
+                if (messagesById[target.id]?.isUser == false && canForkSessions && !state.isReadOnly && !state.isRunning) {
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.action_fork_session)) },
                         onClick = {
@@ -1126,7 +1226,19 @@ fun ChatHomeScreen(
                         },
                     )
                 }
-                if (target.canEdit && !state.isReadOnly) {
+                if (canBranchEdit && messagesById[target.id]?.isUser == true && !state.isReadOnly &&
+                    state.sessionId != null && !state.isLoadingHistory
+                ) {
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.action_edit_message)) },
+                        onClick = {
+                            revised = target.text
+                            attempted = false
+                            editId = target.id
+                            showActionSheet = null
+                        },
+                    )
+                } else if (target.canEdit && !state.isReadOnly) {
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.action_edit_message)) },
                         onClick = {
@@ -1159,6 +1271,55 @@ fun ChatHomeScreen(
                 }
             },
         )
+    }
+}
+
+@Composable
+private fun ChatPreviewSection(
+    previewState: PreviewUiState,
+    previewTargets: List<PreviewTarget>,
+    isForeground: Boolean,
+    previewWorkspaceDir: File?,
+    agentControlEnabled: Boolean,
+    onEnableAgentControl: (() -> Unit)?,
+    onPreviewRequested: (PreviewTarget) -> Unit,
+    onPreviewMinimize: () -> Unit,
+    onPreviewRestore: () -> Unit,
+    onExpandPreview: (PreviewTarget) -> Unit,
+    onClosePreview: () -> Unit,
+) {
+    when (val preview = previewState) {
+        is PreviewUiState.Active ->
+            key(preview.target.key) {
+                ChatPreviewCard(
+                    target = preview.target,
+                    isForeground = isForeground,
+                    workspaceDir = previewWorkspaceDir,
+                    onMinimize = onPreviewMinimize,
+                    onExpand = onExpandPreview,
+                    onClose = onClosePreview,
+                    agentControlEnabled = agentControlEnabled,
+                    onEnableAgentControl = onEnableAgentControl,
+                    modifier = Modifier.padding(bottom = 6.dp),
+                )
+            }
+        PreviewUiState.None ->
+            if (previewTargets.isNotEmpty()) {
+                PreviewReopenBar(
+                    targets = previewTargets,
+                    onSelect = onPreviewRequested,
+                    modifier = Modifier.padding(bottom = 6.dp),
+                )
+            }
+        is PreviewUiState.Collapsed ->
+            // Sits directly above the message field, bottom-right, where it is easy to reach
+            // and clearly visible against the composer.
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
+                horizontalArrangement = Arrangement.End,
+            ) {
+                FloatingPreviewButton(onClick = onPreviewRestore)
+            }
     }
 }
 
@@ -1902,7 +2063,108 @@ private fun ChatRetryCard(retry: RunRetry) {
 }
 
 @Composable
+private fun MessageShortcuts(
+    user: Boolean,
+    text: String,
+    canFork: Boolean,
+    onFork: () -> Unit,
+    onEdit: (() -> Unit)?,
+    onCopy: (String) -> Unit,
+) {
+    var copies by remember { mutableStateOf(0) }
+    if (copies > 0) {
+        LaunchedEffect(copies) {
+            delay(1400)
+            copies = 0
+        }
+    }
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = if (user) Arrangement.End else Arrangement.Start) {
+        val tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f)
+        if (!user) {
+            IconButton(onClick = onFork, enabled = canFork) {
+                Icon(
+                    Icons.Default.ForkRight,
+                    stringResource(R.string.action_fork_session),
+                    Modifier.size(18.dp),
+                    tint = if (canFork) tint else tint.copy(alpha = 0.3f),
+                )
+            }
+        }
+        if (text.isNotBlank()) {
+            IconButton(onClick = {
+                onCopy(text)
+                copies++
+            }) {
+                Icon(
+                    if (copies > 0) Icons.Default.Check else Icons.Default.ContentCopy,
+                    stringResource(R.string.action_copy),
+                    Modifier.size(18.dp),
+                    tint = if (copies > 0) MaterialTheme.colorScheme.primary else tint,
+                )
+            }
+        }
+        if (onEdit != null) {
+            IconButton(onClick = onEdit, modifier = Modifier.testTag("codex-edit")) {
+                Icon(Icons.Default.Edit, stringResource(R.string.action_edit_message), Modifier.size(18.dp), tint)
+            }
+        }
+    }
+}
+
+@Composable
+private fun RunIndicator(state: ChatUiState) {
+    var now by remember(state.runBeganAt) { mutableStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(state.runBeganAt) {
+        while (true) {
+            delay(1000)
+            now = System.currentTimeMillis()
+        }
+    }
+    val elapsed = if (state.runBeganAt > 0) (now - state.runBeganAt).coerceAtLeast(0) / 1000 else 0L
+    val quiet = if (state.progressAt > 0) (now - state.progressAt).coerceAtLeast(0) / 1000 else elapsed
+    val tool = remember(state.messages) {
+        state.messages.lastOrNull()?.takeUnless { it.isUser }?.let { summarizeActivity(it.parts).running }
+    }
+    val waiting = state.permissions.isNotEmpty() || state.pendingQuestions.isNotEmpty()
+    val offline = !state.isConnected || state.reconnectStalled
+    val label = when {
+        waiting -> stringResource(R.string.run_input)
+        offline -> stringResource(R.string.chat_status_disconnected)
+        state.retry != null -> stringResource(R.string.run_retry)
+        quiet >= 30 -> stringResource(R.string.run_quiet, quiet)
+        state.stall != null -> stringResource(R.string.chat_stall_title)
+        tool != null -> stringResource(R.string.run_tool, tool.name)
+        else -> stringResource(R.string.processing)
+    }
+    val paused = waiting || offline || quiet >= 30 || state.retry != null || state.stall != null
+    val dark = androidx.compose.foundation.isSystemInDarkTheme()
+    val tint = when {
+        offline && !waiting -> MaterialTheme.colorScheme.error
+        paused -> if (dark) Color(0xFFFFC66D) else Color(0xFF915000)
+        tool != null -> if (dark) Color(0xFF91C8FF) else Color(0xFF145EA1)
+        else -> if (dark) Color(0xFF79DBA6) else Color(0xFF116B42)
+    }
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        if (paused) {
+            Icon(if (offline && !waiting) Icons.Default.WarningAmber else Icons.Default.Schedule, null, Modifier.size(16.dp), tint)
+        } else {
+            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = tint)
+        }
+        Text(label, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium)
+        Text(runDuration(elapsed), style = MaterialTheme.typography.labelMedium)
+    }
+}
+
+internal fun runDuration(seconds: Long): String =
+    if (seconds < 60) "${seconds}s" else "${seconds / 60}m ${seconds % 60}s"
+
+@Composable
 private fun ChatComposer(
+    hasQuote: Boolean,
     inputValue: TextFieldValue,
     onInputValueChange: (TextFieldValue) -> Unit,
     isRunning: Boolean,
@@ -2299,7 +2561,7 @@ private fun ChatComposer(
                     }
                     ComposerAction(
                         isRunning = isRunning,
-                        hasContent = input.isNotBlank() || attachments.isNotEmpty(),
+                        hasContent = hasQuote || input.isNotBlank() || attachments.isNotEmpty(),
                         supportsSteering = supportsSteering,
                         forcesQueue = forcesQueue,
                         onSend = onSend,

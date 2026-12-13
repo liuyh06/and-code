@@ -13,7 +13,6 @@ import android.os.Looper
 import android.util.SparseArray
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
-import com.yugahashimoto.andcode.feature.androidcontrol.agentdisplay.AgentDisplayMessages
 import com.yugahashimoto.andcode.feature.androidcontrol.agentdisplay.AgentDisplayWindowReader
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -204,10 +203,9 @@ class AndCodeAccessibilityService : AccessibilityService() {
     }
 
     private fun ensureScreenUnlocked() {
-        check(!isScreenLocked()) { AgentDisplayMessages.LOCKED }
+        val keyguard = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+        check(keyguard?.isKeyguardLocked != true) { "UI access is blocked while the lock screen is active" }
     }
-
-    fun isScreenLocked(): Boolean = (getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager)?.isKeyguardLocked == true
 
     /**
      * The checks before a UI tool touches the screen. The lock screen check applies everywhere: the

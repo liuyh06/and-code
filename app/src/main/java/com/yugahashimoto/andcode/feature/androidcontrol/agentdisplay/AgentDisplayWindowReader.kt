@@ -58,18 +58,7 @@ class AgentDisplayWindowReader(
         }
     }
 
-    private fun blockedMessage(packageName: String?) = AgentDisplayMessages.blockedPackage(packageName)
-
-    /** The package of the topmost readable window of display [displayId]. Throws when there is none. */
-    fun topmostPackage(displayId: Int): String? {
-        val roots = allRoots(displayId)
-        try {
-            check(roots.isNotEmpty()) { UNREADABLE }
-            return roots.first().packageName?.toString()
-        } finally {
-            roots.forEach(::recycle)
-        }
-    }
+    private fun blockedMessage(packageName: String?) = "UI access is blocked for sensitive package on the agent display: $packageName"
 
     /**
      * The package of the window with focus on the user's screen, to tell whether a permission

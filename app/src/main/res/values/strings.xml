@@ -1628,6 +1628,16 @@
     <string name="diagnostics_android">Android</string>
     <string name="diagnostics_share_button">Share Diagnostics</string>
     <string name="diagnostics_share_subject">AndCode diagnostics</string>
+    <string name="run_input">Waiting for you</string>
+    <string name="run_retry">Retrying…</string>
+    <string name="run_quiet">No new output for %1$d s</string>
+    <string name="run_tool">Running %1$s</string>
+    <string name="run_finished">✓ Completed · %1$s</string>
+    <string name="codex_edit_info">Resend in a new branch. Once sent, the original chat will be archived. File changes will remain.</string>
+    <string name="codex_edit_stop">Resending stops the current task. Once sent, the original chat will be archived. File changes will remain.</string>
+    <string name="codex_edit_text_only">Only the edited text will be sent. Original attachments are excluded.</string>
+    <string name="codex_edit_pending">Wait for the message to sync and clear any queued messages or pending attachments.</string>
+    <string name="codex_edit_send">Send in branch</string>
 
     <string name="codex_hooks_title">Codex hooks</string>
     <string name="codex_hooks_review_hint">Run %1$s in this project’s terminal and use %2$s to review hooks or change trust.</string>
@@ -1642,4 +1652,6 @@
     <string name="codex_hooks_untrusted">Untrusted</string>
     <string name="codex_hooks_modified">Modified</string>
     <string name="codex_hooks_managed">Managed</string>
+    <string name="add_to_chat">Add to chat</string>
+    <string name="remove_chat_quote">Remove quote</string>
 </resources>
