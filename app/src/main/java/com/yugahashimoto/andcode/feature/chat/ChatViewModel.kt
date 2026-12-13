@@ -3426,7 +3426,7 @@ class ChatViewModel(
                     return
                 }
                 if (messageId !in streamedParts && updateSettledSubagentCard(messageId, partId, chatPart)) return
-                val messageParts = streamedParts.getOrPut(messageId) { linkedMapOf() }
+                val messageParts = streamPartsFor(messageId)
                 // Deltas can arrive before the part event that introduces them (see issue #26924):
                 // they are accumulated under the same part id, and the late snapshot must not wipe
                 // them out with its own (often empty) initial text.
@@ -3461,10 +3461,17 @@ class ChatViewModel(
                 // displayable text.
                 if (event.sessionId != activeSession || (event.field != "text" && event.field != "reasoning")) return
                 connectionMonitor.recordStreamText(event.delta)
-                val messageParts = streamedParts.getOrPut(event.messageId) { linkedMapOf() }
+                val messageParts = streamPartsFor(event.messageId)
                 val updatedPart =
                     when (val existing = messageParts[event.partId]) {
-                        is ChatPart.Text -> existing.copy(text = existing.text + event.delta)
+                        is ChatPart.Text -> {
+                            val full = event.snapshot
+                            when {
+                                full == null -> existing.copy(text = existing.text + event.delta)
+                                existing.text.startsWith(full) -> existing
+                                else -> existing.copy(text = full)
+                            }
+                        }
                         is ChatPart.Reasoning -> existing.copy(text = existing.text + event.delta)
                         // A delta can outrun the part event that introduces it; start the part here
                         // rather than dropping the text on the floor.
@@ -3472,7 +3479,7 @@ class ChatViewModel(
                             if (event.field == "reasoning") {
                                 ChatPart.Reasoning(event.partId, event.delta)
                             } else {
-                                ChatPart.Text(event.partId, event.delta)
+                                ChatPart.Text(event.partId, event.snapshot ?: event.delta)
                             }
                         else -> return
                     }
@@ -3686,6 +3693,24 @@ class ChatViewModel(
             state.copy(messages = state.messages.toMutableList().apply { this[index] = message.copy(parts = parts) })
         }
         return applied
+    }
+
+    // Reopening or reconnecting clears the live map, but the restored Codex bubble
+    // already contains every earlier item. A new event describes just one item.
+    private fun streamPartsFor(messageId: String): LinkedHashMap<String, ChatPart> {
+        val live = streamedParts.getOrPut(messageId) { linkedMapOf() }
+        if (!messageId.startsWith("codex-turn-")) return live
+        val restored = _uiState.value.messages.lastOrNull { it.id == messageId && !it.isUser } ?: return live
+        // History may have finished loading after the first live event.
+        if (restored.parts.isEmpty() || (restored.isStreaming && live.isNotEmpty())) return live
+        val merged = restored.parts.associateByTo(linkedMapOf()) { it.id }
+        for ((id, part) in live) {
+            val saved = merged[id]
+            if (part is ChatPart.Text && saved is ChatPart.Text && saved.text.startsWith(part.text)) continue
+            merged[id] = part
+        }
+        streamedParts[messageId] = merged
+        return merged
     }
 
     private fun updateStreamingMessage(

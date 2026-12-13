@@ -460,6 +460,8 @@ sealed interface OpenCodeEvent {
         val partId: String,
         val field: String,
         val delta: String,
+        /** Cumulative text when available, so reopening during a delta cannot append it twice. */
+        val snapshot: String? = null,
     ) : OpenCodeEvent
 
     data class PermissionAsked(val request: PermissionRequest) : OpenCodeEvent

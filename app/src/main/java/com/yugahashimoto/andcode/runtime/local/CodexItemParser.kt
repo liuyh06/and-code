@@ -122,7 +122,7 @@ class CodexItemParser {
         )
         turn.messages[messageId] = message
         return Parsed(
-            events = listOf(OpenCodeEvent.MessagePartDelta(sessionId, messageId, partId, "text", delta)),
+            events = listOf(OpenCodeEvent.MessagePartDelta(sessionId, messageId, partId, "text", delta, snapshot = part.text)),
             messages = listOf(message),
         )
     }

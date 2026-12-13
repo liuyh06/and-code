@@ -95,6 +95,33 @@ class ChatViewModelTest {
      * the quick-input widget made in the meantime.
      */
     @Test
+    fun `reopening Codex keeps progress text when another tool and more deltas arrive`() =
+        runTest(dispatcher) {
+            val backend = FakeBackend()
+            val vm = ChatViewModel(backend, isSessionRunning = { true })
+            advanceUntilIdle()
+            val id = "codex-turn-42"
+            backend.historyMessagesBySession = mapOf("s1" to listOf(sessionAssistantMessage("s1", id, "progress")))
+            vm.openSession("s1")
+            advanceUntilIdle()
+            vm.openSession("s2")
+            advanceUntilIdle()
+            vm.openSession("s1")
+            advanceUntilIdle()
+            backend.events.emit(OpenCodeEvent.MessagePartUpdated(
+                OpenCodePart(id = "cmd", sessionId = "s1", messageId = id, type = "tool", tool = "bash"),
+            ))
+            advanceUntilIdle()
+            assertEquals(listOf("$id-p", "cmd"), vm.uiState.value.messages.single().parts.map { it.id })
+            backend.events.emit(OpenCodeEvent.MessagePartDelta("s1", id, "$id-p", "text", "ss", snapshot = "progress"))
+            backend.events.emit(OpenCodeEvent.MessagePartDelta("s1", id, "next", "text", "done", snapshot = "done"))
+            advanceUntilIdle()
+            val parts = vm.uiState.value.messages.single().parts
+            assertEquals(listOf("progress", "done"), parts.filterIsInstance<ChatPart.Text>().map { it.text })
+            assertEquals(listOf("$id-p", "cmd", "next"), parts.map { it.id })
+        }
+
+    @Test
     fun `reopening background runs uses each original start time`() =
         runTest(dispatcher) {
             val starts = mapOf("a" to 10_000L, "b" to 55_000L)
