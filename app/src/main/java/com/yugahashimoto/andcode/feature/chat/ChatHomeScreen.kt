@@ -371,6 +371,11 @@ fun ChatHomeScreen(
     var scrollAnchor by remember { mutableStateOf(ChatScrollAnchor()) }
     var programmaticScroll by remember { mutableStateOf(false) }
     LaunchedEffect(state.sessionId) { scrollAnchor = ChatScrollAnchor() }
+    val focusManager = LocalFocusManager.current
+    var timelineFocused by remember { mutableStateOf(false) }
+    val dismissSelection = {
+        if (timelineFocused) focusManager.clearFocus()
+    }
     var showActionSheet by remember { mutableStateOf<MessageActionTarget?>(null) }
     var activityGroupId by remember { mutableStateOf<String?>(null) }
     var selectedImage by remember { mutableStateOf<ChatImageSource?>(null) }
@@ -668,11 +673,6 @@ fun ChatHomeScreen(
                             },
                         )
                     else -> {
-                        val focusManager = LocalFocusManager.current
-                        var timelineFocused by remember { mutableStateOf(false) }
-                        val dismissSelection = {
-                            if (timelineFocused) focusManager.clearFocus()
-                        }
                         LazyColumn(
                             state = listState,
                             modifier =
@@ -1203,7 +1203,14 @@ fun ChatHomeScreen(
     }
 
     showActionSheet?.let { target ->
-        ModalBottomSheet(onDismissRequest = { showActionSheet = null }) {
+        // A long press can open both the platform selection toolbar and this sheet.
+        // The sheet receives the outside tap before the timeline can see it.
+        ModalBottomSheet(
+            onDismissRequest = {
+                dismissSelection()
+                showActionSheet = null
+            },
+        ) {
             Column(modifier = Modifier.padding(bottom = 32.dp)) {
                 DropdownMenuItem(
                     text = { Text(stringResource(R.string.action_copy)) },

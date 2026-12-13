@@ -1,10 +1,11 @@
 package com.yugahashimoto.andcode.feature.chat
 
+import android.os.SystemClock
+import android.view.MotionEvent
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.platform.LocalTextToolbar
 import androidx.compose.ui.platform.TextToolbar
 import androidx.compose.ui.platform.TextToolbarStatus
-import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasText
@@ -13,6 +14,7 @@ import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performTouchInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
@@ -57,8 +59,20 @@ class ChatSelectionInstrumentedTest {
 
         composeRule.onNodeWithText(text, useUnmergedTree = true).performTouchInput { longClick() }
         composeRule.runOnIdle { assertEquals(TextToolbarStatus.Shown, toolbar.status) }
-        composeRule.onNode(hasScrollAction() and hasAnyDescendant(hasText(text)))
-            .performTouchInput { click(center) }
+        // Inject through the window manager so an open bottom sheet gets the tap first.
+        val center =
+            composeRule.onNode(hasScrollAction() and hasAnyDescendant(hasText(text)))
+                .fetchSemanticsNode().boundsInWindow.center
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val down = SystemClock.uptimeMillis()
+        for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
+            val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, center.x, center.y, 0)
+            try {
+                instrumentation.sendPointerSync(event)
+            } finally {
+                event.recycle()
+            }
+        }
         composeRule.runOnIdle { assertEquals(TextToolbarStatus.Hidden, toolbar.status) }
     }
 }
