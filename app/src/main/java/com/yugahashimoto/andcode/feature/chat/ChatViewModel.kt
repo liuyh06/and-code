@@ -764,6 +764,7 @@ class ChatViewModel(
     /** Reports a question that was answered or declined, so its notification can be cancelled. */
     private val onQuestionResolved: (String) -> Unit = {},
     private val onSessionCreated: () -> Unit = {},
+    private val onEditArchived: (String) -> Unit = {},
     /**
      * Records [ChatUiState.draftSystemPrompt] against the session the first message just created.
      *
@@ -1884,14 +1885,32 @@ class ChatViewModel(
                 if (!stillHere()) return@launch
                 val branch = codex.editBranch(
                     id, users.drop(index + 1).count { !it.id.startsWith("partial-") }, users[index].text, messageId, CodexCut.BEFORE_USER,
-                    source.sessionDirectory ?: source.selectedWorkspacePath, formatForkedTitle(source.sessionTitle),
+                    source.sessionDirectory ?: source.selectedWorkspacePath, source.sessionTitle.takeIf { it.isNotBlank() },
                 )
                 val history = codex.listMessages(branch.id).mapNotNull(::toUiMessage)
                 onSessionCreated()
                 if (!stillHere()) return@launch
+                check(_uiState.value.isConnected) { "Reconnect to Codex before resending." }
                 check(!_uiState.value.isRunning && _uiState.value.attachments.isEmpty())
                 openSession(branch.id, branch.title, directory = branch.directory, branchHistory = history)
-                sendMessage(replacement.trim())
+                sendMessage(replacement.trim(), fromQueue = false, editBranchId = branch.id) {
+                    // turn/start has accepted this exact edit. Archive separately so a failure
+                    // cannot trigger send recovery or interrupt polling of the new reply.
+                    viewModelScope.launch {
+                        try {
+                            codex.archiveSession(id)
+                            onEditArchived(id)
+                        } catch (error: CancellationException) {
+                            throw error
+                        } catch (error: Exception) {
+                            if (_uiState.value.sessionId == branch.id) {
+                                reportError("Edit sent. Could not confirm archiving the original chat.")
+                            }
+                        } finally {
+                            onSessionCreated()
+                        }
+                    }
+                }
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
@@ -1917,6 +1936,8 @@ class ChatViewModel(
         if (_uiState.value.isRunning || _uiState.value.isReadOnly || isForking) return
         val nativeFork = (currentBackend as? RuntimeTarget)?.capabilities?.forkSessions == true
         val snapshotMessages = _uiState.value.messages
+        val selected = snapshotMessages.indexOfFirst { it.id == messageId && !it.isUser }
+        if (selected < 0) return
         val generation = _uiState.value.chatGeneration
         val currentTitle = _uiState.value.sessionTitle
         val currentDirectory = _uiState.value.sessionDirectory ?: _uiState.value.selectedWorkspacePath
@@ -1924,18 +1945,15 @@ class ChatViewModel(
         viewModelScope.launch {
             try {
                 if (currentBackend is CodexTarget) {
-                    val selected = snapshotMessages.indexOfFirst { it.id == messageId }
-                    if (selected < 0) return@launch
                     val anchor = snapshotMessages.take(selected + 1).lastOrNull { it.isUser }
                     if (anchor == null) {
                         reportError("Could not locate the original Codex prompt")
                         return@launch
                     }
-                    val cut = if (snapshotMessages[selected].isUser) CodexCut.AFTER_USER else CodexCut.AFTER_REPLY
                     try {
                         val fork = currentBackend.editBranch(
                             sessionId, snapshotMessages.drop(selected + 1).count { it.isUser && !it.id.startsWith("partial-") },
-                            anchor.text, anchor.id, cut, currentDirectory, formatForkedTitle(currentTitle),
+                            anchor.text, anchor.id, CodexCut.AFTER_REPLY, currentDirectory, formatForkedTitle(currentTitle),
                         )
                         onSessionCreated()
                         if (_uiState.value.chatGeneration == generation && !_uiState.value.isRunning) {
@@ -2281,6 +2299,8 @@ class ChatViewModel(
         queuedPreviewText: String? = null,
         overrideBehavior: SendBehavior? = null,
         alreadyDrawn: Boolean = fromQueue,
+        editBranchId: String? = null,
+        onEditAccepted: () -> Unit = {},
     ) {
         if (_uiState.value.isReadOnly) return
         val normalized = text.trim()
@@ -2326,7 +2346,7 @@ class ChatViewModel(
         // (OpenCode expands the template server-side) rather than sent as a plain prompt.
         val target = currentBackend as? RuntimeTarget
         val behavior = resolveSendBehavior(_sendBehavior.value, target?.capabilities, overrideBehavior)
-        val slashCommand = matchSlashCommand(normalized)
+        val slashCommand = if (editBranchId == null) matchSlashCommand(normalized) else null
         if (slashCommand != null) {
             sendSlashCommand(slashCommand.first, slashCommand.second, fromQueue, queuedMessageId, alreadyDrawn, behavior)
             return
@@ -2439,6 +2459,7 @@ class ChatViewModel(
             var capturedSessionId: String? = null
             runCatching {
                 val existingSessionId = _uiState.value.sessionId
+                if (editBranchId != null && existingSessionId != editBranchId) return@launch
                 val session =
                     if (existingSessionId == null) {
                         currentBackend.createSession(
@@ -2490,6 +2511,7 @@ class ChatViewModel(
                         serviceTier = serviceTierForPrompt(),
                     ),
                 )
+                if (editBranchId != null && targetSessionId == editBranchId) onEditAccepted()
                 refreshSentTitle(currentBackend, targetSessionId)
                 clearDraft(targetSessionId)
                 var sessionCompleted = false

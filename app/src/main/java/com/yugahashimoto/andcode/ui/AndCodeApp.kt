@@ -395,6 +395,11 @@ fun AndCodeApp(
                         onPermissionResolved = app.activityRepository::resolvePermission,
                         onQuestionResolved = app.notifications::cancelQuestion,
                         onSessionCreated = app.catalogRepository::refreshSessionsOnly,
+                        onEditArchived = { id ->
+                            app.messageSearch.forget(id)
+                            app.preferences.setSessionsPinned(setOf(id), false)
+                            app.preferences.forgetRestoredSessions(setOf(id))
+                        },
                         // Only Claude Code carries a system prompt, so the chat view model holds
                         // the choice and hands it here rather than reaching for that agent itself.
                         onApplySystemPrompt = { sessionId, presetId ->

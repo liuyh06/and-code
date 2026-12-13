@@ -1149,7 +1149,7 @@ fun ChatHomeScreen(
                         showActionSheet = null
                     },
                 )
-                if (canForkSessions && !state.isReadOnly && !state.isRunning) {
+                if (messagesById[target.id]?.isUser == false && canForkSessions && !state.isReadOnly && !state.isRunning) {
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.action_fork_session)) },
                         onClick = {
@@ -1159,7 +1159,19 @@ fun ChatHomeScreen(
                         },
                     )
                 }
-                if (target.canEdit && !state.isReadOnly) {
+                if (canBranchEdit && messagesById[target.id]?.isUser == true && !state.isReadOnly &&
+                    state.sessionId != null && !state.isLoadingHistory
+                ) {
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.action_edit_message)) },
+                        onClick = {
+                            revised = target.text
+                            attempted = false
+                            editId = target.id
+                            showActionSheet = null
+                        },
+                    )
+                } else if (target.canEdit && !state.isReadOnly) {
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.action_edit_message)) },
                         onClick = {
@@ -1952,13 +1964,15 @@ private fun MessageShortcuts(
     }
     Row(Modifier.fillMaxWidth(), horizontalArrangement = if (user) Arrangement.End else Arrangement.Start) {
         val tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f)
-        IconButton(onClick = onFork, enabled = canFork) {
-            Icon(
-                Icons.Default.ForkRight,
-                stringResource(R.string.action_fork_session),
-                Modifier.size(18.dp),
-                tint = if (canFork) tint else tint.copy(alpha = 0.3f),
-            )
+        if (!user) {
+            IconButton(onClick = onFork, enabled = canFork) {
+                Icon(
+                    Icons.Default.ForkRight,
+                    stringResource(R.string.action_fork_session),
+                    Modifier.size(18.dp),
+                    tint = if (canFork) tint else tint.copy(alpha = 0.3f),
+                )
+            }
         }
         if (text.isNotBlank()) {
             IconButton(onClick = {

@@ -95,6 +95,30 @@ class ChatViewModelTest {
      * the quick-input widget made in the meantime.
      */
     @Test
+    fun `fork accepts only an assistant reply and never archives the source`() =
+        runTest(dispatcher) {
+            val backend = FakeBackend()
+            val archived = mutableListOf<String>()
+            val vm = ChatViewModel(backend, onEditArchived = { archived.add(it) })
+            advanceUntilIdle()
+            vm.openSession(
+                "source",
+                branchHistory = listOf(
+                    ChatMessage("prompt", isUser = true, parts = listOf(ChatPart.Text(id = "p", text = "Question"))),
+                    ChatMessage("reply", isUser = false, parts = listOf(ChatPart.Text(id = "r", text = "Answer"))),
+                ),
+            )
+            vm.forkSessionAt("prompt")
+            vm.forkSessionAt("missing")
+            advanceUntilIdle()
+            assertEquals(0, backend.createSessionCalls)
+            vm.forkSessionAt("reply")
+            advanceUntilIdle()
+            assertEquals(1, backend.createSessionCalls)
+            assertTrue(archived.isEmpty())
+        }
+
+    @Test
     fun `MCP questions wait for an explicit accept decline or cancel even when no fields are required`() =
         runTest(dispatcher) {
             val backend = FakeRuntimeTargetBackend(RuntimeCapabilities(questions = true))
