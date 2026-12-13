@@ -450,12 +450,11 @@ tasks.register("generateNoticeAggregate") {
     }
 }
 
-val collectDeviceTests by tasks.registering(Copy::class) {
-    dependsOn("assembleFdroidDebugAndroidTest")
-    from(layout.buildDirectory.dir("outputs/apk/androidTest/fdroid/debug"))
-    include("*.apk")
-    into(layout.buildDirectory.dir("outputs/apk/fdroid/debug"))
-}
 tasks.matching { it.name == "assembleFdroidDebug" }.configureEach {
-    finalizedBy(collectDeviceTests)
+    dependsOn("assembleFdroidDebugAndroidTest")
+    val out = layout.buildDirectory.dir("outputs/apk")
+    doLast {
+        val apk = out.get().file("androidTest/fdroid/debug/app-fdroid-debug-androidTest.apk").asFile
+        apk.copyTo(out.get().file("fdroid/debug/" + apk.name).asFile, overwrite = true)
+    }
 }
