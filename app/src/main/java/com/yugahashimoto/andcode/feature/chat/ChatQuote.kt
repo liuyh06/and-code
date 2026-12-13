@@ -43,7 +43,10 @@ import com.yugahashimoto.andcode.R
 
 internal val LocalQuoteSelection = staticCompositionLocalOf<((String) -> Unit)?> { null }
 
-internal fun quotedPrompt(quote: String?, input: String): String {
+internal fun quotedPrompt(
+    quote: String?,
+    input: String,
+): String {
     if (quote.isNullOrBlank()) return input
     val block = quote.lineSequence().joinToString("\n") { "> $it" }
     return if (input.isBlank()) block else "$block\n\n$input"
@@ -153,21 +156,30 @@ private class QuoteToolbar(
 
     private val callback =
         object : ActionMode.Callback2() {
-            override fun onCreateActionMode(mode: ActionMode, menu: Menu): Boolean {
+            override fun onCreateActionMode(
+                mode: ActionMode,
+                menu: Menu,
+            ): Boolean {
                 menu.add(Menu.NONE, android.R.id.copy, 0, android.R.string.copy)
                 menu.add(Menu.NONE, android.R.id.selectAll, 1, android.R.string.selectAll)
                 menu.add(Menu.NONE, R.string.add_to_chat, 2, R.string.add_to_chat)
                 return true
             }
 
-            override fun onPrepareActionMode(mode: ActionMode, menu: Menu): Boolean {
+            override fun onPrepareActionMode(
+                mode: ActionMode,
+                menu: Menu,
+            ): Boolean {
                 menu.findItem(android.R.id.copy).isVisible = copy != null
                 menu.findItem(android.R.id.selectAll).isVisible = selectAll != null
                 menu.findItem(R.string.add_to_chat).isVisible = copy != null
                 return true
             }
 
-            override fun onActionItemClicked(mode: ActionMode, item: MenuItem): Boolean {
+            override fun onActionItemClicked(
+                mode: ActionMode,
+                item: MenuItem,
+            ): Boolean {
                 when (item.itemId) {
                     android.R.id.copy -> copy?.invoke()
                     android.R.id.selectAll -> selectAll?.invoke()
@@ -181,7 +193,11 @@ private class QuoteToolbar(
                 if (this@QuoteToolbar.mode === mode) this@QuoteToolbar.mode = null
             }
 
-            override fun onGetContentRect(mode: ActionMode, view: View, outRect: android.graphics.Rect) {
+            override fun onGetContentRect(
+                mode: ActionMode,
+                view: View,
+                outRect: android.graphics.Rect,
+            ) {
                 outRect.set(bounds.left.toInt(), bounds.top.toInt(), bounds.right.toInt(), bounds.bottom.toInt())
             }
         }
