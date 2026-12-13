@@ -449,3 +449,13 @@ tasks.register("generateNoticeAggregate") {
         println("Wrote ${sections.size} embedded NOTICE file(s) out of ${artifacts.size} artifacts to ${outputFile.path}")
     }
 }
+
+val collectDeviceTests by tasks.registering(Copy::class) {
+    dependsOn("assembleFdroidDebugAndroidTest")
+    from(layout.buildDirectory.dir("outputs/apk/androidTest/fdroid/debug"))
+    include("*.apk")
+    into(layout.buildDirectory.dir("outputs/apk/fdroid/debug"))
+}
+tasks.matching { it.name == "assembleFdroidDebug" }.configureEach {
+    finalizedBy(collectDeviceTests)
+}
