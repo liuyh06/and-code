@@ -2437,7 +2437,8 @@ class ChatViewModel(
 
         val userMessage = optimisticBubble(displayText, pendingAttachments, _uiState.value.imagePreviews)
 
-        if (behavior == SendBehavior.STEER && _uiState.value.isRunning && target != null && !fromQueue) {
+        val directSteer = behavior == SendBehavior.STEER && !fromQueue
+        if (directSteer && _uiState.value.isRunning && target != null) {
             val state = _uiState.value
             val request =
                 PromptRequest(
