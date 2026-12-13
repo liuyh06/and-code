@@ -394,7 +394,7 @@ fun AndCodeApp(
                         backend = selectedRuntime,
                         eventFlow = app.activityRepository.events,
                         onPermissionResolved = app.activityRepository::resolvePermission,
-                        onQuestionResolved = app.notifications::cancelQuestion,
+                        onQuestionResolved = app.activityRepository::resolveQuestion,
                         onSessionCreated = app.catalogRepository::refreshSessionsOnly,
                         onEditArchived = { id ->
                             app.messageSearch.forget(id)
@@ -1444,6 +1444,13 @@ fun AndCodeApp(
                                 pendingSearchQuery = query
                                 navController.navigate(ROUTE_SEARCH) { launchSingleTop = true }
                             },
+                            activitySignals = DrawerActivitySignals(
+                                approvals = inboxState.content.approvals.mapTo(mutableSetOf()) { it.chat.sessionId },
+                                questions = activityState.waitingSessionIds,
+                                failures = activityState.failedSessionIds,
+                                startedAt = activityState.runStartedAt,
+                            ),
+                            onMarkActivityRead = { ids -> app.activityRepository.markSessionsRead(ids - inboxState.sendingIds) },
                             inboxWaiting = inboxState.content.needsYou,
                             inboxRunning = inboxState.content.running.size,
                             showImportFromTerminal = preferences.claudeImportTerminalSessionsEnabled,
