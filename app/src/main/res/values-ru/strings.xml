@@ -47,6 +47,8 @@
     <string name="processing">Обработка…</string>
     <string name="model">Модель</string>
     <string name="agent">Агент</string>
+    <string name="mcp_boolean_yes">Да</string>
+    <string name="mcp_boolean_no">Нет</string>
     <string name="permission_required">Требуется одобрение</string>
     <string name="allow_once">Разрешить один раз</string>
     <string name="always_allow">Всегда разрешать</string>
@@ -145,7 +147,7 @@
     <string name="home_assistant">Домашний ассистент</string>
     <string name="set_default_assistant">Назначить цифровым ассистентом по умолчанию</string>
     <string name="voice">Голос</string>
-    <string name="mic_permission_required">Для голосовых функций требуется разрешение микрофона</string>
+    <string name="mic_permission_required">Для голосового ввода требуется разрешение на микрофон (RECORD_AUDIO)</string>
     <string name="voice_response">Озвучивать ответы</string>
     <string name="continuous_conversation">Непрерывный разговор</string>
     <string name="auto_start_mic">Начинать прослушивание снова после каждого ответа</string>
@@ -290,6 +292,15 @@
 
     <string name="todo_timeline_progress">Выполнено %1$d из %2$d Todo</string>
     <string name="todo_bar_dismiss">Закрыть список Todo</string>
+    <string name="floating_todo_overlay_row">Плавающая панель задач</string>
+    <string name="floating_todo_overlay_row_description">Показывает список задач агента в виде плавающей карточки поверх других приложений во время работы чата, чтобы прогресс оставался на экране, когда агент переключается между приложениями. Требуется разрешение на отображение поверх других приложений.</string>
+    <string name="floating_todo_overlay_rationale_title">Разрешить отображение поверх других приложений?</string>
+    <string name="floating_todo_overlay_rationale_body">Плавающая панель задач остаётся поверх других приложений, пока чат работает, поэтому вы можете следить за списком задач агента, не оставаясь в AndCode. AndCode только рисует карточку и ничего не собирает, пока она видна. Android предложит предоставить это разрешение в системных настройках.</string>
+    <string name="floating_todo_overlay_rationale_action">Открыть настройки разрешений</string>
+    <string name="floating_todo_overlay_permission_row">Отображение поверх других приложений</string>
+    <string name="floating_todo_overlay_permission_not_granted">Не предоставлено</string>
+    <string name="floating_todo_overlay_expand">Развернуть список задач</string>
+    <string name="floating_todo_overlay_collapse">Свернуть список задач</string>
 
     <string name="tab_files">Файлы</string>
     <string name="tab_search">Поиск</string>
@@ -454,7 +465,11 @@
     <string name="tts_error_code">Ошибка речи: %1$d</string>
     <string name="speech_error_audio">Ошибка аудио</string>
     <string name="speech_error_client">Ошибка клиента</string>
-    <string name="speech_error_permissions">Отсутствует разрешение</string>
+    <string name="speech_error_permissions">Отсутствует разрешение на микрофон (RECORD_AUDIO)</string>
+    <string name="speech_error_permissions_recognizer_rejected">AndCode предоставлено разрешение на микрофон, но служба распознавания голоса (%1$s) отказала в голосовом вводе. Разрешите доступ к микрофону для этой службы или выберите другую службу голосового ввода в настройках Android.</string>
+    <string name="speech_error_permissions_self_recognizer">AndCode — служба распознавания голоса по умолчанию в Android, поэтому голосовой ввод обрабатывал бы сам AndCode, у которого нет механизма распознавания речи. Выберите другую службу голосового ввода в настройках Android.</string>
+    <string name="speech_error_permission_permanently_denied">Разрешение на микрофон (RECORD_AUDIO) окончательно отклонено. Разрешите его в настройках Android для использования голосового ввода.</string>
+    <string name="speech_error_open_recognizer_settings">Открыть настройки микрофона</string>
     <string name="speech_error_network">Ошибка сети</string>
     <string name="speech_error_network_timeout">Тайм-аут сети</string>
     <string name="speech_error_no_match">Не удалось распознать речь</string>
@@ -498,6 +513,7 @@
     <string name="cd_search_projects">Поиск проектов</string>
     <string name="drawer_project_search_hint">Поиск проектов</string>
     <string name="drawer_search_more">Показаны первые %1$d чатов. Продолжайте вводить текст, чтобы сузить поиск.</string>
+    <string name="drawer_show_older_chats">Показать более старые чаты (%1$d)</string>
     <string name="drawer_pin_session">Закрепить</string>
     <string name="drawer_unpin_session">Открепить</string>
     <string name="drawer_chat_deleted">Чат удалён</string>
@@ -691,6 +707,9 @@
     <string name="tool_call_overview">Обзор</string>
     <string name="tool_call_detailed">Подробно</string>
     <string name="auto_expand_reasoning_row">Автораскрытие рассуждений</string>
+    <string name="send_behavior_auto">Авто (уточнять, если доступно)</string>
+    <string name="send_behavior_steer">Уточнить</string>
+    <string name="steer_unconfirmed">Доставка не подтверждена · %1$s</string>
     <string name="send_behavior_row">Поведение отправки</string>
     <string name="send_behavior_interrupt">Прервать</string>
     <string name="send_behavior_queue">В очередь</string>
@@ -1620,4 +1639,18 @@
     <string name="diagnostics_android">Android</string>
     <string name="diagnostics_share_button">Поделиться диагностикой</string>
     <string name="diagnostics_share_subject">Диагностика AndCode</string>
+
+    <string name="codex_hooks_title">Хуки Codex</string>
+    <string name="codex_hooks_review_hint">Запустите %1$s в терминале проекта и используйте %2$s, чтобы проверить хуки или изменить статус доверия.</string>
+    <string name="codex_hooks_unavailable">Эта среда Codex не поддерживает просмотр списка хуков.</string>
+    <string name="codex_hooks_load_failed">Не удалось загрузить хуки Codex. Попробуйте обновить список.</string>
+    <string name="codex_hooks_empty">В этом проекте нет хуков.</string>
+    <string name="codex_hooks_source">Источник (%1$s): %2$s</string>
+    <string name="codex_hooks_timeout">Тайм-аут: %1$d с</string>
+    <string name="codex_hooks_async">Асинхронный</string>
+    <string name="codex_hooks_trust">Доверие: %1$s</string>
+    <string name="codex_hooks_trusted">Доверенный</string>
+    <string name="codex_hooks_untrusted">Недоверенный</string>
+    <string name="codex_hooks_modified">Изменённый</string>
+    <string name="codex_hooks_managed">Управляемый</string>
 </resources>

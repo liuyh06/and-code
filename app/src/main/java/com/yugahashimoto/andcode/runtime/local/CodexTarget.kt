@@ -1,5 +1,6 @@
 package com.yugahashimoto.andcode.runtime.local
 
+import com.yugahashimoto.andcode.core.api.McpDecision
 import com.yugahashimoto.andcode.core.api.McpServer
 import com.yugahashimoto.andcode.core.api.OpenCodeAgent
 import com.yugahashimoto.andcode.core.api.OpenCodeEvent
@@ -69,6 +70,8 @@ class CodexTarget(
     // does for Antigravity.
     override val capabilities =
         RuntimeCapabilities(
+            supportsSteering = true,
+            abortsBeforeInterrupt = true,
             permissions = true,
             questions = true,
             toolEvents = true,
@@ -273,6 +276,18 @@ class CodexTarget(
         }
     }
 
+    override fun prepareSteer(
+        sessionId: String,
+        request: PromptRequest,
+    ): (suspend () -> Unit)? {
+        val turnId = runtime.activeTurnId(sessionId) ?: return null
+        return {
+            withContext(Dispatchers.IO) {
+                runtime.steer(sessionId, turnId, request.text, request.attachments)
+            }
+        }
+    }
+
     override suspend fun sendMessage(
         sessionId: String,
         request: PromptRequest,
@@ -306,6 +321,12 @@ class CodexTarget(
     /** The cached model for [modelId], or for Codex's default model when the turn names none. */
     private fun resolveKnownModel(modelId: String?): OpenCodeModel? = (modelId ?: knownDefaultModelId)?.let(knownModels::get)
 
+    internal suspend fun reconcileIdle(sessionId: String): Boolean =
+        withContext(Dispatchers.IO) {
+            val turnId = runtime.activeTurnId(sessionId) ?: return@withContext false
+            runtime.reconcileIdle(sessionId, turnId)
+        }
+
     override suspend fun abortSession(sessionId: String): Boolean = withContext(Dispatchers.IO) { runtime.abort(sessionId) }
 
     override suspend fun deleteSession(sessionId: String): Boolean = withContext(Dispatchers.IO) { runtime.deleteSession(sessionId) }
@@ -334,6 +355,12 @@ class CodexTarget(
         answers: List<List<String>>,
         directory: String?,
     ): Boolean = withContext(Dispatchers.IO) { runtime.answerQuestion(requestId, answers) }
+
+    override suspend fun respondToElicitation(
+        requestId: String,
+        decision: McpDecision,
+        answers: List<List<String>>,
+    ): Boolean = withContext(Dispatchers.IO) { runtime.elicitations.respond(requestId, decision, answers) }
 
     override suspend fun rejectQuestion(
         requestId: String,

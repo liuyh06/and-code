@@ -155,9 +155,9 @@ object AgentSettingsCatalog {
             AgentSettingDescriptor(
                 key = "sendBehavior",
                 category = "chat",
-                description = "What sending a message does while the agent is still running: interrupt it, or queue the message.",
+                description = "How to send during a run. Auto steers when supported.",
                 type = AgentSettingType.ENUM,
-                options = listOf("interrupt", "queue"),
+                options = listOf("auto", "steer", "queue", "interrupt"),
                 read = { it.sendBehavior },
             ),
             AgentSettingDescriptor(
@@ -389,6 +389,16 @@ object AgentSettingsCatalog {
                 description = "Let agents install APKs on this device over Wireless Debugging (no on-device confirmation).",
                 type = AgentSettingType.BOOLEAN,
                 read = { it.androidApkInstallEnabled },
+                protectedReason = PROTECTED_SECURITY,
+            ),
+            AgentSettingDescriptor(
+                key = "floatingTodoOverlayEnabled",
+                category = "security",
+                description =
+                    "Float the running chat's task list over other apps while the agent works. " +
+                        "Also needs the draw-over-other-apps system permission, granted by the user in system settings.",
+                type = AgentSettingType.BOOLEAN,
+                read = { it.floatingTodoOverlayEnabled },
                 protectedReason = PROTECTED_SECURITY,
             ),
             AgentSettingDescriptor(

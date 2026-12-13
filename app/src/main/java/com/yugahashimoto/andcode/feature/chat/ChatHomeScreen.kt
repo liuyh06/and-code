@@ -17,9 +17,11 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.awaitHorizontalTouchSlopOrCancellation
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -82,7 +84,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -93,6 +94,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -110,6 +112,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
@@ -126,6 +129,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalTextToolbar
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
@@ -264,12 +268,9 @@ fun ChatHomeScreen(
     /** False for a runtime that never raises permission prompts, so Run settings leaves out auto-accept. */
     supportsPermissions: Boolean = true,
     onToggleAutoAccept: (Boolean) -> Unit = {},
-    sendBehavior: String = "interrupt",
-    /**
-     * True for a runtime that always queues a send behind a running turn instead of interrupting it
-     * (Antigravity), so the composer offers send-while-running the same way the "queue" setting
-     * does rather than hiding the send action behind the stop button.
-     */
+    supportsSteering: Boolean = false,
+    onSendWithBehavior: ((String, SendBehavior) -> Unit)? = null,
+    onResolveSteer: (String, Boolean) -> Unit = { _, _ -> },
     forcesQueue: Boolean = false,
     enterToSend: Boolean = false,
     /** Whether reasoning/thinking cards should start expanded when the activity sheet opens. */
@@ -386,22 +387,6 @@ fun ChatHomeScreen(
             }
         }
 
-    val cameraLauncher =
-        rememberLauncherForActivityResult(
-            ActivityResultContracts.TakePicturePreview(),
-        ) { bitmap ->
-            if (bitmap != null) {
-                onImageAttachment(bitmap)
-            }
-        }
-    val cameraPermissionLauncher =
-        rememberLauncherForActivityResult(
-            ActivityResultContracts.RequestPermission(),
-        ) { granted ->
-            if (granted) {
-                cameraLauncher.launch(null)
-            }
-        }
     val showAttachFailure = {
         android.widget.Toast.makeText(
             context,
@@ -415,6 +400,37 @@ fun ChatHomeScreen(
             if (bitmap != null) onImageAttachment(bitmap) else showAttachFailure()
         }
     }
+    // The full-size photo goes to a cache file first: TakePicturePreview only returns a small
+    // thumbnail (#693). The path survives the activity being recreated while the camera is open.
+    var pendingCameraPath by rememberSaveable { mutableStateOf<String?>(null) }
+    val cameraLauncher =
+        rememberLauncherForActivityResult(
+            ActivityResultContracts.TakePicture(),
+        ) { saved ->
+            val file = pendingCameraPath?.let(::File)
+            pendingCameraPath = null
+            if (file != null) {
+                coroutineScope.launch {
+                    if (saved && file.length() > 0) attachImageUris(listOf(Uri.fromFile(file)))
+                    file.delete()
+                }
+            }
+        }
+    val launchCamera = {
+        runCatching { newCameraCapture(context) }
+            .onSuccess { (file, uri) ->
+                pendingCameraPath = file.absolutePath
+                cameraLauncher.launch(uri)
+            }.onFailure { showAttachFailure() }
+    }
+    val cameraPermissionLauncher =
+        rememberLauncherForActivityResult(
+            ActivityResultContracts.RequestPermission(),
+        ) { granted ->
+            if (granted) {
+                launchCamera()
+            }
+        }
     val galleryLauncher =
         rememberLauncherForActivityResult(
             ActivityResultContracts.PickMultipleVisualMedia(),
@@ -640,9 +656,26 @@ fun ChatHomeScreen(
                             },
                         )
                     else -> {
+                        val focusManager = LocalFocusManager.current
+                        var timelineFocused by remember { mutableStateOf(false) }
+                        val dismissSelection = {
+                            if (timelineFocused) focusManager.clearFocus()
+                        }
                         LazyColumn(
                             state = listState,
-                            modifier = Modifier.fillMaxSize(),
+                            modifier =
+                                Modifier
+                                    .fillMaxSize()
+                                    .onFocusChanged { timelineFocused = it.hasFocus }
+                                    .focusGroup()
+                                    .pointerInput(Unit) {
+                                        // Observe gaps without consuming scrolls or long presses. Message
+                                        // rows handle their own taps. Leave the composer focus alone (#696).
+                                        awaitEachGesture {
+                                            awaitFirstDown()
+                                            if (waitForUpOrCancellation() != null) dismissSelection()
+                                        }
+                                    },
                             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
                             verticalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
@@ -671,25 +704,30 @@ fun ChatHomeScreen(
                                         is TimelineEntry.Error -> null
                                         is TimelineEntry.Footer -> null
                                     }
-                                Box(
-                                    modifier =
-                                        if (copyable == null) {
+                                Box(Modifier.fillMaxWidth()) {
+                                    // Keep whole-message actions behind the content. A parent long-click
+                                    // also fires when SelectionContainer handles the same press (#696).
+                                    if (copyable != null) {
+                                        Box(
                                             Modifier
-                                        } else {
-                                            Modifier.combinedClickable(
-                                                onClick = {},
-                                                onLongClick = { showActionSheet = copyable },
-                                            )
-                                        },
-                                ) {
-                                    TimelineEntryRow(
-                                        entry,
-                                        onOpenActivity = { activityGroupId = it },
-                                        onOpenSubagent = onOpenSubagent,
-                                        onImageClick = { selectedImage = it },
-                                        onPreviewRequested = { url -> onPreviewRequested(PreviewTarget.Url(url)) },
-                                        onOpenProviderSettings = onOpenProviderSettings,
-                                    )
+                                                .matchParentSize()
+                                                .combinedClickable(
+                                                    onClick = dismissSelection,
+                                                    onLongClick = { showActionSheet = copyable },
+                                                ),
+                                        )
+                                    }
+                                    // Leave a long-press target even for full-width selectable paragraphs.
+                                    Box(if (entry is TimelineEntry.Body) Modifier.padding(vertical = 6.dp) else Modifier) {
+                                        TimelineEntryRow(
+                                            entry,
+                                            onOpenActivity = { activityGroupId = it },
+                                            onOpenSubagent = onOpenSubagent,
+                                            onImageClick = { selectedImage = it },
+                                            onPreviewRequested = { url -> onPreviewRequested(PreviewTarget.Url(url)) },
+                                            onOpenProviderSettings = onOpenProviderSettings,
+                                        )
+                                    }
                                 }
                             }
                             // A run that has gone quiet says so here, in place of the "Processing"
@@ -840,10 +878,14 @@ fun ChatHomeScreen(
                         showSlashCommands = it.text.startsWith("/")
                     },
                     isRunning = state.isRunning,
-                    onSend = {
+                    onSend = { mode ->
                         if (input.isNotBlank() || state.attachments.isNotEmpty()) {
                             haptics.perform(HapticEvent.CONFIRM)
-                            onSendMessage(input)
+                            if (mode == null || onSendWithBehavior == null) {
+                                onSendMessage(input)
+                            } else {
+                                onSendWithBehavior(input, mode)
+                            }
                             inputValue = TextFieldValue("")
                             showSlashCommands = false
                         }
@@ -894,7 +936,9 @@ fun ChatHomeScreen(
                     selectedSystemPromptId = selectedSystemPromptId,
                     onSelectSystemPrompt = onSelectSystemPrompt,
                     onToggleAutoAccept = onToggleAutoAccept,
-                    sendBehavior = sendBehavior,
+                    supportsSteering = supportsSteering,
+                    unconfirmedSteer = state.unconfirmedSteer,
+                    onResolveSteer = onResolveSteer,
                     forcesQueue = forcesQueue,
                     enterToSend = enterToSend,
                     contextTokensUsed = state.contextTokensUsed,
@@ -927,7 +971,7 @@ fun ChatHomeScreen(
                         if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA)
                             == PackageManager.PERMISSION_GRANTED
                         ) {
-                            cameraLauncher.launch(null)
+                            launchCamera()
                         } else {
                             cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
                         }
@@ -1855,7 +1899,7 @@ private fun ChatComposer(
     inputValue: TextFieldValue,
     onInputValueChange: (TextFieldValue) -> Unit,
     isRunning: Boolean,
-    onSend: () -> Unit,
+    onSend: (SendBehavior?) -> Unit,
     queuedMessages: List<QueuedMessageUi> = emptyList(),
     onCancelQueuedMessage: (String) -> Unit = {},
     onAbort: () -> Unit,
@@ -1889,7 +1933,9 @@ private fun ChatComposer(
     systemPromptPresets: List<SystemPromptPreset>,
     selectedSystemPromptId: String?,
     onSelectSystemPrompt: (String?) -> Unit,
-    sendBehavior: String,
+    supportsSteering: Boolean,
+    unconfirmedSteer: ChatMessage?,
+    onResolveSteer: (String, Boolean) -> Unit,
     forcesQueue: Boolean,
     enterToSend: Boolean,
     contextTokensUsed: Long,
@@ -2032,6 +2078,25 @@ private fun ChatComposer(
             }
         }
 
+        unconfirmedSteer?.let { message ->
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    stringResource(
+                        R.string.steer_unconfirmed,
+                        message.text.ifBlank { message.attachments.firstOrNull()?.filename.orEmpty() },
+                    ),
+                    modifier = Modifier.weight(1f),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                TextButton(onClick = { onResolveSteer(message.id, false) }) { Text(stringResource(R.string.cancel)) }
+                TextButton(
+                    enabled = input.isEmpty() && attachments.isEmpty(),
+                    onClick = { onResolveSteer(message.id, true) },
+                ) { Text(stringResource(R.string.edit_description)) }
+            }
+        }
+
         if (queuedMessages.isNotEmpty()) {
             QueuedMessagesBar(
                 queuedMessages = queuedMessages,
@@ -2107,7 +2172,7 @@ private fun ChatComposer(
                                 KeyboardActions(
                                     onSend = {
                                         if (enterToSend) {
-                                            onSend()
+                                            onSend(null)
                                         }
                                     },
                                 ),
@@ -2225,40 +2290,14 @@ private fun ChatComposer(
                             )
                         }
                     }
-                    if (isRunning) {
-                        // A queueing runtime (the "queue" setting, or Antigravity which always
-                        // queues) keeps the send action available mid-turn: the prompt waits behind
-                        // the running turn instead of interrupting it, and rejecting it here left
-                        // the user with no way to add to a long-running turn at all.
-                        if (sendBehavior == "queue" || forcesQueue) {
-                            FilledIconButton(
-                                onClick = onSend,
-                                enabled = input.isNotBlank() || attachments.isNotEmpty(),
-                                modifier = Modifier.size(38.dp),
-                            ) {
-                                Icon(
-                                    Icons.AutoMirrored.Filled.Send,
-                                    contentDescription = stringResource(R.string.send_description),
-                                    modifier = Modifier.size(20.dp),
-                                )
-                            }
-                        }
-                        FilledIconButton(onClick = onAbort, modifier = Modifier.size(38.dp)) {
-                            Icon(Icons.Default.Stop, contentDescription = stringResource(R.string.stop_run))
-                        }
-                    } else {
-                        FilledIconButton(
-                            onClick = onSend,
-                            enabled = input.isNotBlank() || attachments.isNotEmpty(),
-                            modifier = Modifier.size(38.dp),
-                        ) {
-                            Icon(
-                                Icons.AutoMirrored.Filled.Send,
-                                contentDescription = stringResource(R.string.send_description),
-                                modifier = Modifier.size(20.dp),
-                            )
-                        }
-                    }
+                    ComposerAction(
+                        isRunning = isRunning,
+                        hasContent = input.isNotBlank() || attachments.isNotEmpty(),
+                        supportsSteering = supportsSteering,
+                        forcesQueue = forcesQueue,
+                        onSend = onSend,
+                        onAbort = onAbort,
+                    )
                 }
             }
         }

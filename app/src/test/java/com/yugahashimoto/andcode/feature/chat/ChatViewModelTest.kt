@@ -1,5 +1,7 @@
 package com.yugahashimoto.andcode.feature.chat
 
+import com.yugahashimoto.andcode.core.api.McpDecision
+import com.yugahashimoto.andcode.core.api.McpElicitation
 import com.yugahashimoto.andcode.core.api.OpenCodeAgent
 import com.yugahashimoto.andcode.core.api.OpenCodeApiException
 import com.yugahashimoto.andcode.core.api.OpenCodeCommand
@@ -18,6 +20,7 @@ import com.yugahashimoto.andcode.core.api.PermissionRequest
 import com.yugahashimoto.andcode.core.api.PromptAttachment
 import com.yugahashimoto.andcode.core.api.PromptRequest
 import com.yugahashimoto.andcode.core.api.ProviderCatalog
+import com.yugahashimoto.andcode.core.api.QuestionRequest
 import com.yugahashimoto.andcode.data.settings.Draft
 import com.yugahashimoto.andcode.data.settings.DraftStore
 import com.yugahashimoto.andcode.runtime.BackendKind
@@ -49,6 +52,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -61,7 +65,21 @@ import java.io.IOException
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ChatViewModelTest {
+    private companion object {
+        const val TEXT_FIELD = "text"
+    }
+
+    private val secondPromptCall = "prompt:second"
+    private val abortCall = "abort:s1"
+    private val firstPromptCall = "prompt:first"
     private val dispatcher = StandardTestDispatcher()
+
+    // Shared by the workspace-attachment tests below, which send and then assert on the same
+    // file names and prompt words.
+    private val archiveZipFilename = "archive.zip"
+    private val specPdfFilename = "spec.pdf"
+    private val pleaseReadThisPrompt = "please read this"
+    private val summarisePrompt = "summarise"
 
     @Before
     fun setUp() {
@@ -80,6 +98,34 @@ class ChatViewModelTest {
      * consumed by whichever session was created first, including one a schedule, a voice turn, or
      * the quick-input widget made in the meantime.
      */
+    @Test
+    fun `MCP questions wait for an explicit accept decline or cancel even when no fields are required`() =
+        runTest(dispatcher) {
+            val backend = FakeRuntimeTargetBackend(RuntimeCapabilities(questions = true))
+            val vm = ChatViewModel(backend)
+            advanceUntilIdle()
+            vm.openSession("s1")
+            advanceUntilIdle()
+            val params =
+                Json.parseToJsonElement(
+                    """{"mode":"form","serverName":"codex_apps","message":"Proceed?",
+                    "requestedSchema":{"type":"object","properties":{}}}""",
+                )
+            val form = requireNotNull(McpElicitation.parse(params.jsonObject))
+            val actions = listOf(vm::submitQuestion, vm::cancelQuestion, vm::dismissQuestion)
+            actions.forEachIndexed { index, action ->
+                val request = QuestionRequest("mcp-$index", "s1", form.questions, elicitation = form)
+                backend.events.tryEmit(OpenCodeEvent.QuestionAsked(request))
+                runCurrent()
+                assertTrue(vm.uiState.value.pendingQuestions.single().canSubmit)
+                assertEquals(index, backend.decisions.size)
+                action(request.id)
+                runCurrent()
+                assertTrue(vm.uiState.value.pendingQuestions.isEmpty())
+            }
+            assertEquals(listOf(McpDecision.ACCEPT, McpDecision.DECLINE, McpDecision.CANCEL), backend.decisions)
+        }
+
     @Test
     fun `a preset picked before the first message is applied to the session it creates`() =
         runTest(dispatcher) {
@@ -1963,7 +2009,7 @@ class ChatViewModelTest {
             viewModel.sendMessage("second")
             advanceUntilIdle()
 
-            assertEquals(listOf("prompt:first", "abort:s1", "prompt:second"), backend.calls)
+            assertEquals(listOf(firstPromptCall, abortCall, secondPromptCall), backend.calls)
             assertTrue(viewModel.uiState.value.isRunning)
         }
 
@@ -2318,7 +2364,7 @@ class ChatViewModelTest {
 
             viewModel.sendMessage("second")
             runCurrent()
-            assertEquals(listOf("prompt:first", "abort:s1", "prompt:second"), backend.calls)
+            assertEquals(listOf(firstPromptCall, abortCall, secondPromptCall), backend.calls)
 
             // The transcript now carries the two prompts (the interrupted turn is not persisted
             // yet), so the polls reconcile against a real, non-empty transcript.
@@ -2361,15 +2407,15 @@ class ChatViewModelTest {
 
             backend.events.tryEmit(OpenCodeEvent.ServerConnected)
             advanceUntilIdle()
-            assertEquals(listOf("prompt:first"), backend.calls)
+            assertEquals(listOf(firstPromptCall), backend.calls)
 
             backend.events.tryEmit(OpenCodeEvent.SessionIdle("s1"))
             advanceUntilIdle()
-            assertEquals(listOf("prompt:first", "prompt:second"), backend.calls)
+            assertEquals(listOf(firstPromptCall, secondPromptCall), backend.calls)
 
             backend.events.tryEmit(OpenCodeEvent.SessionIdle("s1"))
             advanceUntilIdle()
-            assertEquals(listOf("prompt:first", "prompt:second", "prompt:third"), backend.calls)
+            assertEquals(listOf(firstPromptCall, secondPromptCall, "prompt:third"), backend.calls)
         }
 
     /**
@@ -2392,7 +2438,7 @@ class ChatViewModelTest {
             viewModel.sendMessage("second")
             advanceUntilIdle()
 
-            assertEquals(listOf("prompt:first", "prompt:second"), backend.calls)
+            assertEquals(listOf(firstPromptCall, secondPromptCall), backend.calls)
             assertEquals(listOf("s1"), aborted)
         }
 
@@ -2952,6 +2998,63 @@ class ChatViewModelTest {
             assertNull(viewModel.uiState.value.dismissedTodoBarId)
         }
 
+    @Test
+    fun `reopening Codex keeps progress text when another tool and more deltas arrive`() =
+        runTest(dispatcher) {
+            val session = "reopened"
+            val backend = FakeBackend()
+            val vm = ChatViewModel(backend, isSessionRunning = { true })
+            advanceUntilIdle()
+            val id = "codex-turn-42"
+            val original = sessionAssistantMessage(session, id, "progress")
+            val partId = requireNotNull(original.parts.single().id)
+            backend.historyMessagesBySession = mapOf(session to listOf(original))
+            vm.openSession(session)
+            advanceUntilIdle()
+            vm.openSession("s2")
+            advanceUntilIdle()
+            vm.openSession(session)
+            advanceUntilIdle()
+            backend.events.emit(
+                OpenCodeEvent.MessagePartUpdated(
+                    OpenCodePart(id = "cmd", sessionId = session, messageId = id, type = "tool", tool = "bash"),
+                ),
+            )
+            advanceUntilIdle()
+            assertEquals(listOf(partId, "cmd"), vm.uiState.value.messages.single().parts.map { it.id })
+            backend.events.emit(OpenCodeEvent.MessagePartDelta(session, id, partId, TEXT_FIELD, "!"))
+            backend.events.emit(OpenCodeEvent.MessagePartDelta(session, id, "next", TEXT_FIELD, "done"))
+            advanceUntilIdle()
+            val parts = vm.uiState.value.messages.single().parts
+            assertEquals(listOf("progress!", "done"), parts.filterIsInstance<ChatPart.Text>().map { it.text })
+            assertEquals(listOf(partId, "cmd", "next"), parts.map { it.id })
+        }
+
+    @Test
+    fun `delta arriving before Codex history is appended once and survives the next event`() =
+        runTest(dispatcher) {
+            val session = "loading"
+            val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+            val backend = FakeBackend()
+            val id = "codex-turn-early"
+            backend.beforeHistory = { gate.await() }
+            val original = sessionAssistantMessage(session, id, "before")
+            val partId = requireNotNull(original.parts.single().id)
+            backend.historyMessages = listOf(original)
+            val vm = ChatViewModel(backend, isSessionRunning = { true })
+            advanceUntilIdle()
+            vm.openSession(session)
+            runCurrent()
+            backend.events.emit(OpenCodeEvent.MessagePartDelta(session, id, partId, TEXT_FIELD, "!"))
+            runCurrent()
+            gate.complete(Unit)
+            advanceUntilIdle()
+            assertEquals("before!", vm.uiState.value.messages.single().text)
+            backend.events.emit(OpenCodeEvent.MessagePartDelta(session, id, partId, TEXT_FIELD, "?"))
+            advanceUntilIdle()
+            assertEquals("before!?", vm.uiState.value.messages.single().text)
+        }
+
     private fun sessionAssistantMessage(
         sessionId: String,
         messageId: String,
@@ -3014,14 +3117,14 @@ class ChatViewModelTest {
             advanceUntilIdle()
             viewModel.addAttachment(
                 PromptAttachment(
-                    filename = "archive.zip",
+                    filename = archiveZipFilename,
                     mime = "application/zip",
                     url = "",
                     workspacePath = "/workspace/proj/.andcode-attachments/archive.zip",
                 ),
             )
 
-            viewModel.sendMessage("please read this")
+            viewModel.sendMessage(pleaseReadThisPrompt)
             advanceUntilIdle()
 
             val request = backend.sentPrompts.single().second
@@ -3030,6 +3133,8 @@ class ChatViewModelTest {
                 "please read this\n\n[file: /workspace/proj/.andcode-attachments/archive.zip]",
                 request.text,
             )
+            // The path note is for the agent: the bubble shows only what was typed.
+            assertEquals(pleaseReadThisPrompt, viewModel.uiState.value.messages.single { it.isUser }.text)
         }
 
     @Test
@@ -3077,6 +3182,78 @@ class ChatViewModelTest {
                 "clean this up\n\n[file: /workspace/proj/.andcode-attachments/photo.png]",
                 request.text,
             )
+            assertEquals("clean this up", viewModel.uiState.value.messages.single { it.isUser }.text)
+        }
+
+    /**
+     * The path notes go out in the prompt text, so the transcript records them; reading the
+     * transcript back must not put them in front of the user again. A workspace-only copy has
+     * no file part in the transcript, so its note comes back as a chip under its file name.
+     */
+    @Test
+    fun `a recorded workspace note is stripped when the transcript is read back`() =
+        runTest(dispatcher) {
+            val backend = FakeBackend()
+            backend.historyMessages =
+                listOf(
+                    sessionUserMessage(
+                        "s1",
+                        "u1",
+                        "please read this\n\n[file: /workspace/proj/.andcode-attachments/archive.zip]",
+                        created = 1,
+                    ),
+                    sessionUserMessage(
+                        "s1",
+                        "u2",
+                        "[file: /workspace/proj/.andcode-attachments/spec.pdf]",
+                        created = 2,
+                    ),
+                    // An inline image next to a workspace-only zip: the image is already a file
+                    // part, so only the zip comes back as a chip.
+                    OpenCodeMessage(
+                        info =
+                            OpenCodeMessageInfo(
+                                id = "u3",
+                                sessionId = "s1",
+                                role = "user",
+                                time = OpenCodeTime(created = 3),
+                            ),
+                        parts =
+                            listOf(
+                                OpenCodePart(
+                                    id = "u3-p",
+                                    sessionId = "s1",
+                                    messageId = "u3",
+                                    type = "text",
+                                    text =
+                                        "look\n\n[file: /workspace/proj/.andcode-attachments/photo.png]\n" +
+                                            "[file: /workspace/proj/.andcode-attachments/archive.zip]",
+                                ),
+                                OpenCodePart(
+                                    id = "u3-file",
+                                    sessionId = "s1",
+                                    messageId = "u3",
+                                    type = "file",
+                                    filename = "photo.png",
+                                    mime = "image/png",
+                                    url = "data:image/png;base64,AAAA",
+                                ),
+                            ),
+                    ),
+                )
+            val viewModel =
+                ChatViewModel(backend, workspaceAttachmentNoteTemplate = "[file: %s]")
+            advanceUntilIdle()
+
+            viewModel.openSession("s1")
+            advanceUntilIdle()
+
+            val messages = viewModel.uiState.value.messages
+            assertEquals(listOf(pleaseReadThisPrompt, "", "look"), messages.map { it.text })
+            assertEquals(listOf(archiveZipFilename), messages[0].attachments.map { it.filename })
+            assertEquals(listOf(specPdfFilename), messages[1].attachments.map { it.filename })
+            assertEquals(2, messages[2].attachments.size)
+            assertEquals(archiveZipFilename, messages[2].attachments[1].filename)
         }
 
     @Test
@@ -3115,7 +3292,7 @@ class ChatViewModelTest {
             viewModel.selectConfiguration("p", "m", null)
             viewModel.addAttachment(
                 PromptAttachment(
-                    filename = "spec.pdf",
+                    filename = specPdfFilename,
                     mime = "application/pdf",
                     url = "data:application/pdf;base64,AAAA",
                     workspacePath = "/workspace/proj/.andcode-attachments/spec.pdf",
@@ -3130,7 +3307,7 @@ class ChatViewModelTest {
                 ),
             )
 
-            viewModel.sendMessage("summarise")
+            viewModel.sendMessage(summarisePrompt)
             advanceUntilIdle()
 
             val request = backend.sentPrompts.single().second
@@ -3175,13 +3352,13 @@ class ChatViewModelTest {
             advanceUntilIdle()
             viewModel.addAttachment(
                 PromptAttachment(
-                    filename = "spec.pdf",
+                    filename = specPdfFilename,
                     mime = "application/pdf",
                     url = "data:application/pdf;base64,AAAA",
                     workspacePath = "/workspace/proj/.andcode-attachments/spec.pdf",
                 ),
             )
-            viewModel.sendMessage("summarise")
+            viewModel.sendMessage(summarisePrompt)
             advanceUntilIdle()
             viewModel.selectConfiguration("p", "no-pdf", null)
 
@@ -3192,6 +3369,10 @@ class ChatViewModelTest {
             assertEquals("no-pdf", request.modelId)
             assertTrue(request.attachments.isEmpty())
             assertEquals("summarise\n\n[file: /workspace/proj/.andcode-attachments/spec.pdf]", request.text)
+            // Drained from the queue, the bubble still shows only the sender's words.
+            val userTexts = viewModel.uiState.value.messages.filter { it.isUser }.map { it.text }
+            assertTrue(summarisePrompt in userTexts)
+            assertTrue(userTexts.none { "[file:" in it })
         }
 
     @Test
@@ -3262,6 +3443,7 @@ class ChatViewModelTest {
         var createSessionCalls = 0
         var lastCreateDirectory: String? = null
         var historyMessages: List<OpenCodeMessage> = emptyList()
+        var beforeHistory: suspend () -> Unit = {}
         var historyMessagesBySession: Map<String, List<OpenCodeMessage>> = emptyMap()
         var sessionsById: Map<String, OpenCodeSession> = emptyMap()
         val sentPrompts = mutableListOf<Pair<String, PromptRequest>>()
@@ -3295,13 +3477,16 @@ class ChatViewModelTest {
             lastCreateDirectory = directory
             return OpenCodeSession(
                 id = "s1",
-                title = title ?: "",
+                title = title.orEmpty(),
                 directory = directory,
                 time = OpenCodeTime(created = 1),
             )
         }
 
-        override suspend fun listMessages(sessionId: String): List<OpenCodeMessage> = historyMessagesBySession[sessionId] ?: historyMessages
+        override suspend fun listMessages(sessionId: String): List<OpenCodeMessage> {
+            beforeHistory()
+            return historyMessagesBySession[sessionId] ?: historyMessages
+        }
 
         override suspend fun listProviders(): ProviderCatalog = ProviderCatalog()
 
@@ -3350,6 +3535,138 @@ class ChatViewModelTest {
      * [com.yugahashimoto.andcode.runtime.local.AntigravityTarget], aborting before an interrupt for
      * the OpenCode targets - can be exercised without standing up a real runtime.
      */
+    @Test
+    fun `automatic steering preserves the active run and binds consecutive prompts to the original session`() =
+        runTest(dispatcher) {
+            val backend = FakeRuntimeTargetBackend(RuntimeCapabilities(supportsSteering = true, abortsBeforeInterrupt = true))
+            val vm = ChatViewModel(backend, initialSendBehavior = "auto")
+            advanceUntilIdle()
+            vm.sendMessage("first")
+            runCurrent()
+            vm.sendMessage("add tests")
+            vm.sendMessage("include images")
+            assertTrue(vm.uiState.value.isRunning)
+            assertEquals(2, vm.uiState.value.messages.count { it.steered })
+            vm.openSession("s2")
+            runCurrent()
+            assertEquals(listOf(firstPromptCall, "prompt:add tests", "prompt:include images"), backend.calls)
+            assertTrue(backend.sentPrompts.all { it.first == "s1" })
+            assertFalse(vm.uiState.value.messages.any { it.steered })
+        }
+
+    @Test
+    fun `one shot steering preserves queue preference and manual stop works`() =
+        runTest(dispatcher) {
+            val backend = FakeRuntimeTargetBackend(RuntimeCapabilities(supportsSteering = true, abortsBeforeInterrupt = true))
+            val vm = ChatViewModel(backend, initialSendBehavior = "queue")
+            advanceUntilIdle()
+            vm.sendMessage("first")
+            runCurrent()
+            vm.sendWithBehavior("now", SendBehavior.STEER)
+            runCurrent()
+            vm.sendMessage("later")
+            assertEquals(1, vm.uiState.value.queuedMessages.size)
+            assertEquals(listOf(firstPromptCall, "prompt:now"), backend.calls)
+            vm.cancelQueuedMessage(vm.uiState.value.queuedMessages.single().id)
+            vm.abort()
+            runCurrent()
+            assertTrue(abortCall in backend.calls)
+            assertFalse(vm.uiState.value.isRunning)
+        }
+
+    @Test
+    fun `unknown delivery keeps the run alive and restores input only on request`() =
+        runTest(dispatcher) {
+            val backend = FakeRuntimeTargetBackend(RuntimeCapabilities(supportsSteering = true))
+            val vm = ChatViewModel(backend, initialSendBehavior = "steer")
+            advanceUntilIdle()
+            vm.sendMessage("first")
+            runCurrent()
+            backend.failSend = true
+            vm.sendMessage("keep this")
+            runCurrent()
+            assertTrue(vm.uiState.value.isRunning)
+            val pending = requireNotNull(vm.uiState.value.unconfirmedSteer)
+            vm.resolveUnconfirmedSteer(pending.id, restore = true)
+            assertEquals("keep this", vm.uiState.value.editDraft)
+            assertNull(vm.uiState.value.unconfirmedSteer)
+            assertEquals(listOf(firstPromptCall), backend.calls)
+            vm.abort()
+            runCurrent()
+        }
+
+    @Test
+    fun `unsupported steering falls back to queue while auto preserves the original behavior`() {
+        val legacy = RuntimeCapabilities(abortsBeforeInterrupt = true)
+        assertEquals(SendBehavior.INTERRUPT, resolveSendBehavior("auto", legacy))
+        assertEquals(SendBehavior.QUEUE, resolveSendBehavior("steer", legacy))
+        assertEquals(SendBehavior.QUEUE, resolveSendBehavior("auto", RuntimeCapabilities(forcesQueue = true), SendBehavior.INTERRUPT))
+        assertEquals(SendBehavior.INTERRUPT, resolveSendBehavior("interrupt", RuntimeCapabilities(supportsSteering = true)))
+    }
+
+    @Test
+    fun `failed session creation cannot restore a previous chat attachment into the active chat`() =
+        runTest(dispatcher) {
+            val backend = FakeRuntimeTargetBackend(RuntimeCapabilities())
+            val vm = ChatViewModel(backend)
+            advanceUntilIdle()
+            val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+            backend.beforeCreate = { gate.await() }
+            vm.addAttachment(PromptAttachment("previous.png", "image/png", "data:image/png;base64,Yg=="))
+            vm.sendMessage("")
+            runCurrent()
+            vm.openSession("other")
+            runCurrent()
+            gate.completeExceptionally(IllegalStateException("session creation failed"))
+            runCurrent()
+            assertEquals("other", vm.uiState.value.sessionId)
+            assertTrue(vm.uiState.value.attachments.isEmpty())
+            assertNull(vm.uiState.value.error)
+        }
+
+    @Test
+    fun `a slow send consumes only its own attachments`() =
+        runTest(dispatcher) {
+            val backend = FakeRuntimeTargetBackend(RuntimeCapabilities(supportsSteering = true))
+            val vm = ChatViewModel(backend)
+            advanceUntilIdle()
+            val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+            backend.waitBeforeSend = { gate.await() }
+            val photo = PromptAttachment("first.png", "image/png", "data:image/png;base64,YQ==")
+            vm.addAttachment(photo)
+            vm.sendMessage("")
+            runCurrent()
+            assertTrue(vm.uiState.value.attachments.isEmpty())
+            val next = photo.copy(filename = "next.png")
+            vm.addAttachment(next)
+            gate.complete(Unit)
+            runCurrent()
+            assertEquals(listOf(next), vm.uiState.value.attachments)
+            vm.abort()
+            runCurrent()
+        }
+
+    @Test
+    fun `stop cancels in-flight and waiting steers before they can wake the agent`() =
+        runTest(dispatcher) {
+            val backend = FakeRuntimeTargetBackend(RuntimeCapabilities(supportsSteering = true))
+            val vm = ChatViewModel(backend, initialSendBehavior = "auto")
+            advanceUntilIdle()
+            vm.sendMessage("first")
+            runCurrent()
+            val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+            backend.waitBeforeSend = { gate.await() }
+            vm.sendMessage("slow")
+            vm.sendMessage("waiting")
+            runCurrent()
+            vm.abort()
+            runCurrent()
+            gate.complete(Unit)
+            runCurrent()
+            assertEquals(listOf(firstPromptCall, abortCall), backend.calls)
+            assertFalse(vm.uiState.value.isRunning)
+        }
+
     private class FakeRuntimeTargetBackend(
         override val capabilities: RuntimeCapabilities,
         private val healthy: Boolean = true,
@@ -3363,11 +3680,22 @@ class ChatViewModelTest {
         val events = MutableSharedFlow<OpenCodeEvent>(extraBufferCapacity = 20)
         val sentPrompts = mutableListOf<Pair<String, PromptRequest>>()
 
+        var waitBeforeSend: suspend () -> Unit = {}
+        var failSend = false
+
         /** Aborts and prompt sends in the order the ViewModel issued them. */
         val calls = mutableListOf<String>()
 
         /** What the transcript endpoint reports; defaults to nothing being persisted. */
         var transcript: List<OpenCodeMessage> = emptyList()
+
+        val decisions = mutableListOf<McpDecision>()
+
+        override suspend fun respondToElicitation(
+            requestId: String,
+            decision: McpDecision,
+            answers: List<List<String>>,
+        ): Boolean = decisions.add(decision)
 
         override suspend fun connect(): Result<OpenCodeHealth> = Result.success(OpenCodeHealth(true, "test"))
 
@@ -3382,7 +3710,12 @@ class ChatViewModelTest {
         override suspend fun createSession(
             title: String?,
             directory: String?,
-        ): OpenCodeSession = OpenCodeSession(id = "s1", title = title ?: "", directory = directory, time = OpenCodeTime(created = 1))
+        ): OpenCodeSession {
+            beforeCreate()
+            return OpenCodeSession(id = "s1", title = title.orEmpty(), directory = directory, time = OpenCodeTime(created = 1))
+        }
+
+        var beforeCreate: suspend () -> Unit = {}
 
         /** When set, [listMessages] throws this instead of returning [transcript] - simulates the reload itself failing. */
         var listMessagesFailure: Throwable? = null
@@ -3423,6 +3756,8 @@ class ChatViewModelTest {
             sessionId: String,
             request: PromptRequest,
         ) {
+            waitBeforeSend()
+            check(!failSend)
             sentPrompts += sessionId to request
             calls += "prompt:${request.text}"
         }
