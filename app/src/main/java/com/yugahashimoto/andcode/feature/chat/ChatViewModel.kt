@@ -2224,7 +2224,7 @@ class ChatViewModel(
         restore: Boolean,
     ) {
         val state = _uiState.value
-        val sessionId = state.sessionId ?: return
+        val sessionId = state.sessionId ?: draftSteerKey(state.chatGeneration)
         val pending = unconfirmed[sessionId] ?: return
         val message = pending.firstOrNull()?.takeIf { it.id == id } ?: return
         pending.removeAt(0)
@@ -2249,13 +2249,15 @@ class ChatViewModel(
 
     private val pendingSteers = mutableListOf<PendingSteer>()
 
+    private fun draftSteerKey(generation: Long) = "draft-steer:$generation"
+
     private fun expireSteer(pending: PendingSteer) {
         if (!pendingSteers.remove(pending)) return
         val id = pending.sessionId
         if (id != null) {
             keepUnconfirmed(id, pending.draft)
         } else if (_uiState.value.chatGeneration == pending.generation) {
-            _uiState.update { it.copy(messages = it.messages.map { m -> if (m.id == pending.draft.id) pending.draft else m }) }
+            keepUnconfirmed(draftSteerKey(pending.generation), pending.draft)
         }
     }
 
@@ -2272,6 +2274,9 @@ class ChatViewModel(
     }
 
     private fun bindSteers(sessionId: String, generation: Long) {
+        unconfirmed.remove(draftSteerKey(generation))?.let { drafts ->
+            unconfirmed.getOrPut(sessionId) { mutableListOf() }.addAll(drafts)
+        }
         pendingSteers.filter { it.sessionId == null && it.generation == generation }.forEach {
             it.sessionId = sessionId
             trackUndelivered(sessionId, it.draft.id)
@@ -2324,7 +2329,7 @@ class ChatViewModel(
         val pending = unconfirmed.getOrPut(sessionId) { mutableListOf() }
         pending.add(draft)
         _uiState.update { state ->
-            if (state.sessionId != sessionId) return@update state
+            if ((state.sessionId ?: draftSteerKey(state.chatGeneration)) != sessionId) return@update state
             state.copy(messages = state.messages.filterNot { it.id == draft.id }, unconfirmedSteer = pending.first())
         }
     }
@@ -3264,6 +3269,11 @@ class ChatViewModel(
     }
 
     fun abort() {
+        val state = _uiState.value
+        if (state.sessionId == null) {
+            pendingSteers.filter { it.sessionId == null && it.generation == state.chatGeneration }.forEach(::expireSteer)
+            return
+        }
         val currentBackend = backend ?: return
         val sessionId = _uiState.value.sessionId ?: return
         cancelSteers(sessionId)
