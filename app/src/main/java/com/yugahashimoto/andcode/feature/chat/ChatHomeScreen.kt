@@ -17,9 +17,11 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.awaitHorizontalTouchSlopOrCancellation
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -114,6 +116,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
@@ -130,6 +133,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalTextToolbar
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
@@ -662,9 +666,26 @@ fun ChatHomeScreen(
                             },
                         )
                     else -> {
+                        val focusManager = LocalFocusManager.current
+                        var timelineFocused by remember { mutableStateOf(false) }
+                        val dismissSelection = {
+                            if (timelineFocused) focusManager.clearFocus()
+                        }
                         LazyColumn(
                             state = listState,
-                            modifier = Modifier.fillMaxSize(),
+                            modifier =
+                                Modifier
+                                    .fillMaxSize()
+                                    .onFocusChanged { timelineFocused = it.hasFocus }
+                                    .focusGroup()
+                                    .pointerInput(Unit) {
+                                        // Observe gaps without consuming scrolls or long presses. Message
+                                        // rows handle their own taps. Leave the composer focus alone (#696).
+                                        awaitEachGesture {
+                                            awaitFirstDown()
+                                            if (waitForUpOrCancellation() != null) dismissSelection()
+                                        }
+                                    },
                             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
                             verticalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
@@ -700,7 +721,7 @@ fun ChatHomeScreen(
                                                 Modifier
                                             } else {
                                                 Modifier.combinedClickable(
-                                                    onClick = {},
+                                                    onClick = dismissSelection,
                                                     onLongClick = { showActionSheet = copyable },
                                                 )
                                             },
