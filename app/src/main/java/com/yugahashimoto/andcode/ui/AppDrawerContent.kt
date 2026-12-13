@@ -66,6 +66,7 @@ fun AppDrawerContent(
     onSelectAgent: (DrawerAgent) -> Unit = {},
     onDeleteSession: (String) -> Unit = {},
     onArchiveSession: (String) -> Unit = {},
+    onSummarize: ((String) -> Unit)? = null,
     onRenameSession: (sessionId: String, runtimeId: String?, title: String) -> Unit =
         { _, _, _ -> },
     onBatchDelete: (Set<String>) -> Unit = {},
@@ -123,6 +124,9 @@ fun AppDrawerContent(
                 onSetPinned(setOf(session.id), !session.isPinned)
             },
             onRename = { renameTarget = session },
+            onSummarize = if (session.agent == com.yugahashimoto.andcode.runtime.LocalAgent.CODEX &&
+                !session.isActive && !session.summarizing && onSummarize != null
+            ) ({ onSummarize(session.id) }) else null,
             onSelect = { selectedSessionIds = setOf(session.id) },
             onArchive = { onArchiveSession(session.id) },
             onDelete = { onDeleteSession(session.id) },

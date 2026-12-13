@@ -41,6 +41,10 @@ data class DrawerRecentSession(
     val projectPath: String? = null,
     /** Display name of [projectId], resolved from known projects; null when unknown. */
     val projectName: String? = null,
+    val excerpt: String = "",
+    val forked: Boolean = false,
+    val summarizing: Boolean = false,
+    val summaryFailed: Boolean = false,
 )
 
 /** An agent offered by the drawer's switcher. */
@@ -100,6 +104,7 @@ internal fun drawerRecentSessions(
         val resolvedProjectId = session.projectId.normalizedProjectId()
         DrawerRecentSession(
             id = session.id,
+            forked = session.codexFork,
             title = session.title.ifBlank { session.slug ?: session.id },
             relativeTime = timeLabel(session.time.updated ?: session.time.created),
             directory = session.directory,
@@ -136,6 +141,7 @@ internal fun filterDrawerSessions(
         val haystack =
             listOf(
                 session.title,
+                session.excerpt,
                 session.directory.orEmpty(),
                 session.projectName.orEmpty(),
                 session.projectPath.orEmpty(),

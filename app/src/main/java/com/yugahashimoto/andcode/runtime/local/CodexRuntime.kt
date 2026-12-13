@@ -67,6 +67,11 @@ class CodexRuntime(
     private val json = defaultCodexJson
     private val events = MutableSharedFlow<OpenCodeEvent>(extraBufferCapacity = 256)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val summaryClient = CodexSummaryClient()
+    internal var summaries: CodexSummaryStore? = null
+    internal suspend fun summarize(input: String, model: String, language: String) =
+        summaryClient.generate(ensureServer(), input, model, language)
+
     private val itemParser = CodexItemParser()
     private val messageStore = ClaudeMessageStore(File(runtimeDirectory, "codex-messages.json"), json)
     private val serverLock = Mutex()
@@ -508,6 +513,7 @@ class CodexRuntime(
             messageStore.flush()
         }
         if (title != null) renameSession(fork.id, title)
+        if (cut == CodexCut.AFTER_REPLY) summaries?.request(fork.id)
         return fork.copy(title = title ?: fork.title)
     }
 
@@ -574,6 +580,7 @@ class CodexRuntime(
     suspend fun deleteSession(sessionId: String): Boolean =
         runCatching {
             call("thread/delete", buildJsonObject { put("threadId", JsonPrimitive(sessionId)) })
+            summaries?.forget(sessionId)
             messageStore.remove(sessionId)
             historyBackfill.forget(sessionId)
             true
@@ -630,7 +637,7 @@ class CodexRuntime(
             .onFailure { error ->
                 events.tryEmit(OpenCodeEvent.SessionError(sessionId, error.message))
                 events.tryEmit(OpenCodeEvent.SessionIdle(sessionId))
-            }
+            }.getOrThrow()
     }
 
     /**
@@ -890,6 +897,7 @@ class CodexRuntime(
 
     /** Settles everything that was waiting on an app-server that is no longer running. */
     private fun settleServerGone(error: String) {
+        summaryClient.disconnected()
         elicitations.clear()
         sessionsWithTurnInFlight.toMap().forEach { (sessionId, turnId) ->
             sessionsWithTurnInFlight -= sessionId
@@ -942,6 +950,10 @@ class CodexRuntime(
         body: JsonObject,
     ) {
         val sessionId = body.string("threadId") ?: return
+        summaryClient[sessionId]?.let {
+            it.receive(method, body)
+            return
+        }
         if (method == "turn/started") {
             (body["turn"] as? JsonObject)?.string("id")?.let { sessionsWithTurnInFlight[sessionId] = it }
             refreshForegroundNeed()
@@ -984,6 +996,10 @@ class CodexRuntime(
         parsed.events.forEach(events::tryEmit)
         if (parsed.events.any { it is OpenCodeEvent.SessionIdle }) {
             messageStore.flush()
+            val turn = body["turn"] as? JsonObject
+            if (turn?.string("status") == "completed") {
+                turn.string("id")?.let { id -> scope.launch { summaries?.completed(sessionId, id) } }
+            }
         } else if (parsed.messages.isNotEmpty() && checkpoint?.isActive != true) {
             // Coalesce bursts of deltas. The final flush is still immediate on idle.
             checkpoint = scope.launch {
@@ -1001,6 +1017,10 @@ class CodexRuntime(
     ) {
         val body = params as? JsonObject
         val sessionId = body?.string("threadId")
+        if (sessionId != null && summaryClient[sessionId] != null) {
+            scope.launch { runCatching { client.respondError(id, -32601L, "Tools unavailable for summaries") } }
+            return
+        }
         if (method == CodexElicitations.METHOD) {
             if (!elicitations.receive(id, body) { response -> client.respond(id, response) }) {
                 scope.launch { runCatching { client.respond(id, CodexElicitations.cancelled) } }
@@ -1086,10 +1106,12 @@ class CodexRuntime(
         val updatedAt = (thread["updatedAt"] as? JsonPrimitive)?.longOrNullCompat()?.times(1000) ?: createdAt
         return OpenCodeSession(
             id = id,
+            codexFork = thread.string("forkedFromId") != null,
             parentId = thread.string("parentThreadId")?.takeIf(String::isNotBlank),
             directory = thread.string("cwd"),
             title =
-                thread.string("preview")?.takeIf(String::isNotBlank)
+                thread.string("name")?.takeIf(String::isNotBlank)
+                    ?: thread.string("preview")?.takeIf(String::isNotBlank)
                     ?: thread.string("agentNickname")?.takeIf(String::isNotBlank)
                     ?: DEFAULT_TITLE,
             time = OpenCodeTime(createdAt, updatedAt),

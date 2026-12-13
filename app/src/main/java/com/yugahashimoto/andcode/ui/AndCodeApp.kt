@@ -1137,8 +1137,11 @@ fun AndCodeApp(
     // Each chat's pull request state, keyed by session id, so drawer rows can badge the chats that
     // opened one without the user having to open them.
     val sessionPullRequests by app.pullRequestStatusRepository.sessionStatuses.collectAsState()
+    val digestRows by app.summaries.rows.collectAsState()
+    val digestOptions by app.summaries.options.collectAsState()
     val recentSessions =
         remember(
+            digestRows, digestOptions,
             allSessions,
             activityState.activeSessionIds,
             activityState.completedSessionIds,
@@ -1157,7 +1160,18 @@ fun AndCodeApp(
                 pullRequestStatuses = sessionPullRequests,
                 projectWorkspaces = workspaceState.workspaces,
                 timeLabel = { relativeTimeLabel(context, it) },
-            )
+            ).map { session ->
+                if (session.runtimeId != app.codexTarget.id) return@map session
+                val row = digestRows[session.id] ?: return@map session
+                val title = if (digestOptions.enabled && digestOptions.titles && !row.locked) row.title else ""
+                val excerpt = if (digestOptions.enabled && digestOptions.descriptions) row.summary else ""
+                session.copy(
+                    title = title.ifBlank { session.title },
+                    excerpt = excerpt.ifBlank { row.preview },
+                    summarizing = row.busy,
+                    summaryFailed = digestOptions.active && row.failed,
+                )
+            }
         }
 
     // The chats the drawer is about to show. Their transcripts are scanned so a badge does not
@@ -1334,6 +1348,7 @@ fun AndCodeApp(
                             },
                             onDeleteSession = { sessionId -> removals.remove(sessionId, RemovalKind.DELETE) },
                             onArchiveSession = { sessionId -> removals.remove(sessionId, RemovalKind.ARCHIVE) },
+                            onSummarize = if (digestOptions.active) app.summaries::request else null,
                             onRenameSession = { sessionId, runtimeId, title ->
                                 voiceScope.launch {
                                     val targets = app.runtimeRegistry.targets.value
@@ -1356,6 +1371,7 @@ fun AndCodeApp(
                                             }
                                         }
                                     if (renamed) {
+                                        if (runtimeId == app.codexTarget.id) app.summaries.lock(sessionId)
                                         app.catalogRepository.refreshSessionsOnly()
                                     } else {
                                         snackbarHostState.showSnackbar(context.getString(R.string.drawer_rename_failed))

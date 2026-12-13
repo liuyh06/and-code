@@ -24,6 +24,8 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.ForkRight
 import androidx.compose.material.icons.automirrored.filled.ManageSearch
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Archive
@@ -368,6 +370,7 @@ internal data class DrawerChatMenuActions(
     val isPinned: Boolean,
     val onTogglePinned: () -> Unit,
     val onRename: () -> Unit,
+    val onSummarize: (() -> Unit)? = null,
     val onSelect: () -> Unit,
     val onArchive: () -> Unit,
     val onDelete: () -> Unit,
@@ -392,6 +395,8 @@ internal fun DrawerChatRow(
     /** The newest pull request this chat linked, once GitHub has reported its state. */
     pullRequest: PullRequestStatus? = null,
     menuActions: DrawerChatMenuActions? = null,
+    excerpt: String = "",
+    forked: Boolean = false,
     onClick: () -> Unit,
     onToggleSelection: () -> Unit = {},
 ) {
@@ -409,7 +414,11 @@ internal fun DrawerChatRow(
                     .fillMaxWidth()
                     .padding(horizontal = 8.dp, vertical = 1.dp),
             shape = RoundedCornerShape(12.dp),
-            color = if (isCurrent || isSelected) MaterialTheme.colorScheme.surfaceVariant else Color.Transparent,
+            color = when {
+                isCurrent -> MaterialTheme.colorScheme.primaryContainer
+                isSelected -> MaterialTheme.colorScheme.surfaceVariant
+                else -> Color.Transparent
+            },
             contentColor = MaterialTheme.colorScheme.onSurface,
         ) {
             Row(
@@ -458,10 +467,20 @@ internal fun DrawerChatRow(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
+                    if (excerpt.isNotBlank()) {
+                        Text(
+                            text = excerpt,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(5.dp),
                     ) {
+                        if (forked) Icon(Icons.Default.ForkRight, stringResource(R.string.action_fork_session), Modifier.size(13.dp))
                         if (agent != null) {
                             Icon(
                                 painter = painterResource(agent.iconRes),
@@ -566,6 +585,13 @@ private fun DrawerChatRowMenu(
                 actions.onRename()
             },
         )
+        actions.onSummarize?.let { summarize ->
+            DrawerChatMenuItem(
+                icon = Icons.Default.Refresh,
+                label = stringResource(R.string.digest_refresh),
+                onClick = { onDismiss(); summarize() },
+            )
+        }
         DrawerChatMenuItem(
             icon = Icons.Default.Checklist,
             label = stringResource(R.string.select),
@@ -638,6 +664,12 @@ internal fun DrawerChatRows(
                 DrawerChatRow(
                     title = session.title.ifBlank { session.id },
                     relativeTime = session.relativeTime,
+                    forked = session.forked,
+                    excerpt = when {
+                        session.summarizing -> stringResource(R.string.digest_busy)
+                        session.summaryFailed -> stringResource(R.string.digest_failed)
+                        else -> session.excerpt
+                    },
                     status = session.status,
                     hasAttention = session.hasAttention,
                     isActive = session.isActive,
