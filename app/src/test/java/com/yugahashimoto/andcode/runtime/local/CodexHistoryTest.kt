@@ -776,4 +776,16 @@ class CodexHistoryTest {
         )
         assertEquals(listOf("a", "live"), history.listMessages("s").map { it.text })
     }
+
+    @Test
+    fun interruptedReplyIsRecoveredBeforeNextCachedPromptWithoutDuplicates() {
+        val before = listOf(prompt("a"), reply("a", "first"), prompt("b"))
+        val after = listOf(prompt("c"), reply("c", "third"))
+        val cached = codexHistoryMessages("s", before + after)
+        val replay = codexHistoryMessages("s", before + reply("b", "interrupted") + after)
+        val once = recoverCodexMessages(cached, replay)
+        val twice = recoverCodexMessages(once, replay)
+        assertEquals(listOf("a", "first", "b", "interrupted", "c", "third"), once.map { it.text })
+        assertEquals(once, twice)
+    }
 }
