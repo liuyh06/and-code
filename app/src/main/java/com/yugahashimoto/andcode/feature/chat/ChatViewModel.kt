@@ -38,6 +38,7 @@ import com.yugahashimoto.andcode.runtime.LocalAgent
 import com.yugahashimoto.andcode.runtime.OpenCodeBackend
 import com.yugahashimoto.andcode.runtime.PermissionResponse
 import com.yugahashimoto.andcode.runtime.RuntimeTarget
+import com.yugahashimoto.andcode.runtime.local.CodexCut
 import com.yugahashimoto.andcode.runtime.local.CodexTarget
 import com.yugahashimoto.andcode.runtime.local.StagedSystemPrompt
 import com.yugahashimoto.andcode.runtime.local.VideoAttachmentHelper
@@ -1872,7 +1873,8 @@ class ChatViewModel(
                     cancelSteers(id)
                     closeInterruptWindow(id)
                     onSessionAborted(id)
-                    codex.abortSession(id)
+                    if (!codex.reconcileIdle(id) && stillHere()) codex.abortSession(id)
+                    if (stillHere() && _uiState.value.isRunning && codex.reconcileIdle(id)) handleSessionIdle(id)
                     val stopped = withTimeoutOrNull(15_000L) {
                         while (stillHere() && _uiState.value.isRunning) delay(100)
                         true
@@ -1880,8 +1882,8 @@ class ChatViewModel(
                     check(stopped == true) { "Codex is still running. Try again after it stops." }
                 }
                 if (!stillHere()) return@launch
-                val (branch, context) = codex.editBranch(
-                    id, users.lastIndex - index, users[index].text,
+                val branch = codex.editBranch(
+                    id, users.drop(index + 1).count { !it.id.startsWith("partial-") }, users[index].text, messageId, CodexCut.BEFORE_USER,
                     source.sessionDirectory ?: source.selectedWorkspacePath, formatForkedTitle(source.sessionTitle),
                 )
                 val history = codex.listMessages(branch.id).mapNotNull(::toUiMessage)
@@ -1889,7 +1891,7 @@ class ChatViewModel(
                 if (!stillHere()) return@launch
                 check(!_uiState.value.isRunning && _uiState.value.attachments.isEmpty())
                 openSession(branch.id, branch.title, directory = branch.directory, branchHistory = history)
-                sendMessage(context + replacement.trim())
+                sendMessage(replacement.trim())
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
@@ -1905,7 +1907,7 @@ class ChatViewModel(
      * Forks the active session into a new chat that ends with [messageId], and opens it.
      *
      * Backends with [com.yugahashimoto.andcode.runtime.RuntimeCapabilities.forkSessions] (OpenCode)
-     * perform a native server-side fork. Other agents (Claude Code, Codex, Antigravity) create a
+     * perform a native server-side fork. Codex branches by turn. Other agents create a
      * new session in the same workspace and pre-fill the composer with the transcript up to
      * [messageId] so the user can continue the branched conversation seamlessly.
      */
@@ -1921,7 +1923,30 @@ class ChatViewModel(
         isForking = true
         viewModelScope.launch {
             try {
-                if (nativeFork) {
+                if (currentBackend is CodexTarget) {
+                    val selected = snapshotMessages.indexOfFirst { it.id == messageId }
+                    if (selected < 0) return@launch
+                    val anchor = snapshotMessages.take(selected + 1).lastOrNull { it.isUser }
+                    if (anchor == null) {
+                        reportError("Could not locate the original Codex prompt")
+                        return@launch
+                    }
+                    val cut = if (snapshotMessages[selected].isUser) CodexCut.AFTER_USER else CodexCut.AFTER_REPLY
+                    try {
+                        val fork = currentBackend.editBranch(
+                            sessionId, snapshotMessages.drop(selected + 1).count { it.isUser && !it.id.startsWith("partial-") },
+                            anchor.text, anchor.id, cut, currentDirectory, formatForkedTitle(currentTitle),
+                        )
+                        onSessionCreated()
+                        if (_uiState.value.chatGeneration == generation && !_uiState.value.isRunning) {
+                            openSession(fork.id, fork.title, directory = fork.directory)
+                        }
+                    } catch (error: CancellationException) {
+                        throw error
+                    } catch (error: Exception) {
+                        if (_uiState.value.chatGeneration == generation) reportError(error)
+                    }
+                } else if (nativeFork) {
                     val boundary = forkBoundaryAfter(snapshotMessages, messageId)
                     runCatching { currentBackend.forkSession(sessionId, boundary) }
                         .onSuccess { forked ->
@@ -3275,6 +3300,12 @@ class ChatViewModel(
         sessionId: String,
         silentFor: Long,
     ) {
+        if (currentBackend is CodexTarget && currentBackend.reconcileIdle(sessionId)) {
+            if (_uiState.value.sessionId == sessionId && _uiState.value.isRunning &&
+                now() - lastProgressAt >= STALL_THRESHOLD_MS
+            ) handleSessionIdle(sessionId)
+            return
+        }
         val health = runCatching { currentBackend.health() }
         val transcript = runCatching { currentBackend.listMessages(sessionId) }
         // Probing is not instant. Anything it learned about a turn that has ended in the meantime,

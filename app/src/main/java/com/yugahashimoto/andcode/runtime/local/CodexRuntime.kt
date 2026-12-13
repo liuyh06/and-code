@@ -17,6 +17,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -433,29 +434,42 @@ class CodexRuntime(
         return threadToSession(requireNotNull(result["thread"]?.jsonObject) { "Codex thread not found: $sessionId" })
     }
 
+    // Consult live thread status, not a missing task_complete marker in an old rollout.
+    // A delayed result must never retire a newer turn.
+    internal suspend fun reconcileIdle(sessionId: String): Boolean {
+        val expected = activeTurnId(sessionId)
+        val thread = call("thread/read", buildJsonObject { put("threadId", JsonPrimitive(sessionId)) })
+            .getValue("thread").jsonObject
+        val status = (thread["status"] as? JsonObject)?.string("type")
+        if (!codexIdleStatus(status) || activeTurnId(sessionId) != expected) return false
+        if (expected != null && sessionsWithTurnInFlight.remove(sessionId, expected)) {
+            refreshForegroundNeed()
+            events.emit(OpenCodeEvent.SessionIdle(sessionId))
+        }
+        return activeTurnId(sessionId) == null
+    }
+
     internal suspend fun editBranch(
         sessionId: String,
         newerUsers: Int,
         original: String,
+        anchorId: String,
+        cut: CodexCut,
         directory: String,
         title: String?,
-    ): Pair<OpenCodeSession, String> {
-        check(activeTurnId(sessionId) == null) { "Codex is still running" }
-        val point = codexEditPoint(sessionId, newerUsers, original) { call("thread/turns/list", it) }
-        val previous = point.previousTurn ?: return createSession(title, directory) to point.context
-        val result = call(
-            "thread/fork",
-            buildJsonObject {
-                put("threadId", JsonPrimitive(sessionId))
-                put("lastTurnId", JsonPrimitive(previous))
-                put("excludeTurns", JsonPrimitive(true))
-                put("cwd", JsonPrimitive(directory))
-            },
-        )
+    ): OpenCodeSession {
+        check(reconcileIdle(sessionId)) { "Codex is still running" }
+        // Injected items do not have their own Codex turn. Keep their original anchor so
+        // another edit of the same bubble cannot accidentally fork at a different prompt.
+        val anchor = anchorId.takeIf { it.startsWith("partial-origin:") }?.split(':')
+        val source = anchor?.get(1) ?: sessionId
+        val point = codexEditPoint(
+            source, newerUsers, original, cut, anchor?.get(2), anchor?.get(3)?.toInt() ?: 0,
+        ) { call("thread/turns/list", it) }
+        val result = call("thread/fork", point.forkParams(source, directory))
         val fork = threadToSession(result.getValue("thread").jsonObject)
-        check(fork.id.isNotBlank() && fork.id != sessionId)
+        check(fork.id.isNotBlank() && fork.id != sessionId && fork.id != source)
         server?.loadedThreads?.markLoaded(fork.id)
-        // Older servers may silently ignore lastTurnId. Never send into an unverified fork.
         val page = call(
             "thread/turns/list",
             buildJsonObject {
@@ -464,10 +478,35 @@ class CodexRuntime(
                 put("limit", JsonPrimitive(1))
             },
         )
-        val last = (page["data"] as? JsonArray)?.firstOrNull()?.jsonObject
-        check(last?.string("id") == previous) { "Codex could not verify the edit boundary" }
+        val turns = page.getValue("data") as JsonArray
+        val actual = turns.firstOrNull()?.let { requireNotNull(it.jsonObject.string("id")) }
+        check(actual == point.previousTurn) {
+            "Codex could not verify the branch boundary"
+        }
+        if (point.partial.isNotEmpty()) {
+            // Injected Responses items persist in Codex but aren't returned by thread/turns/list.
+            // Hydrate the complete turns first and mirror the partial one for the chat UI.
+            val history = historyBackfill.listMessages(fork.id)
+            check(point.previousTurn == null || history.isNotEmpty()) { "Could not load Codex branch history" }
+            call("thread/inject_items", buildJsonObject {
+                put("threadId", JsonPrimitive(fork.id))
+                put("items", point.responseItems())
+            })
+            var userIndex = 0
+            val entries = point.partial.mapIndexed { index, item ->
+                val key = if (item.string("type") == "userMessage") {
+                    "partial-origin:$source:${point.beforeTurn}:${userIndex++}"
+                } else "partial-$index"
+                buildJsonObject {
+                    put("turnId", JsonPrimitive("partial-" + point.beforeTurn))
+                    put("item", JsonObject(item + ("id" to JsonPrimitive(key))))
+                }
+            }
+            codexHistoryMessages(fork.id, entries).forEach { messageStore.upsert(fork.id, it) }
+            messageStore.flush()
+        }
         if (title != null) renameSession(fork.id, title)
-        return fork.copy(title = title ?: fork.title) to point.context
+        return fork.copy(title = title ?: fork.title)
     }
 
     suspend fun createSession(
@@ -508,7 +547,24 @@ class CodexRuntime(
         )
     }
 
-    suspend fun listMessages(sessionId: String): List<OpenCodeMessage> = historyBackfill.listMessages(sessionId)
+    suspend fun listMessages(sessionId: String): List<OpenCodeMessage> {
+        val history = historyBackfill.listMessages(sessionId)
+        // An app restart can leave a stale "running" tool in the on-disk cache.
+        if (activeTurnId(sessionId) == null && history.any { message ->
+                message.parts.any { it.type == "tool" && (it.state?.get("status") as? JsonPrimitive)?.contentOrNull in setOf("running", "pending") }
+            }
+        ) {
+            val idle = try {
+                reconcileIdle(sessionId)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                false
+            }
+            if (idle) return messageStore.settleRunningTools(sessionId, "Codex stopped before reporting a tool result")
+        }
+        return history
+    }
 
     /** What the app already holds for [sessionId], without asking the app-server for older history. */
     fun storedMessages(sessionId: String): List<OpenCodeMessage> = messageStore.list(sessionId)
@@ -567,14 +623,9 @@ class CodexRuntime(
             ensureThreadLoaded(sessionId)
             call("turn/start", params)
         }
-            .onSuccess { result ->
-                // Recorded by turn id, not just session id, so onServerEnded can evict exactly this
-                // turn's in-progress assistant message from CodexItemParser if the process dies
-                // before turn/completed ever arrives - without the turn id there is nothing to pass
-                // to itemParser.forgetTurn, and the entry would leak for the rest of the app's life.
-                result["turn"]?.jsonObject?.string("id")?.let { turnId -> sessionsWithTurnInFlight[sessionId] = turnId }
-                refreshForegroundNeed()
-            }.onFailure { error ->
+            // Track turn/started on the ordered notification reader. The turn/start
+            // caller may resume after turn/completed and resurrect an already finished run.
+            .onFailure { error ->
                 events.tryEmit(OpenCodeEvent.SessionError(sessionId, error.message))
                 events.tryEmit(OpenCodeEvent.SessionIdle(sessionId))
             }
@@ -797,6 +848,7 @@ class CodexRuntime(
                 client.call(
                     "initialize",
                     buildJsonObject {
+                        put("capabilities", buildJsonObject { put("experimentalApi", JsonPrimitive(true)) })
                         put(
                             "clientInfo",
                             buildJsonObject {
@@ -888,6 +940,19 @@ class CodexRuntime(
         body: JsonObject,
     ) {
         val sessionId = body.string("threadId") ?: return
+        if (method == "turn/started") {
+            (body["turn"] as? JsonObject)?.string("id")?.let { sessionsWithTurnInFlight[sessionId] = it }
+            refreshForegroundNeed()
+        }
+        if (method == "thread/status/changed" && codexIdleStatus((body["status"] as? JsonObject)?.string("type"))) {
+            val expected = activeTurnId(sessionId) ?: return
+            scope.launch {
+                // Give turn/completed priority; check the server only if completion was missed.
+                delay(750)
+                if (activeTurnId(sessionId) == expected) runCatching { reconcileIdle(sessionId) }
+            }
+            return
+        }
         val parsed = itemParser.handleNotification(sessionId, method, body)
         if (parsed.events.any { it is OpenCodeEvent.SessionIdle }) {
             // itemParser already forgets its own in-progress message when the notification body
@@ -900,6 +965,16 @@ class CodexRuntime(
             } else if (!sessionsWithTurnInFlight.remove(sessionId, completedId) && activeTurnId(sessionId) != null) {
                 // A delayed completion of the interrupted turn must not settle its replacement.
                 return
+            }
+            val completed = body["turn"] as? JsonObject
+            if (completedId != null && completed?.string("status") == "completed") {
+                val last = messageStore.list(sessionId).lastOrNull()
+                if (last != null && last.info.role == "assistant" &&
+                    (last.info.id == "codex-turn-$completedId" || last.info.id.startsWith("codex-turn-$completedId-after-"))
+                ) {
+                    val time = last.info.time.copy(completed = System.currentTimeMillis())
+                    messageStore.upsert(sessionId, last.copy(info = last.info.copy(time = time)))
+                }
             }
             refreshForegroundNeed()
         }

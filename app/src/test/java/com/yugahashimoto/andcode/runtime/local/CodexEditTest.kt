@@ -17,7 +17,7 @@ class CodexEditTest {
     @Test
     fun firstPromptUsesEmptySession() = runBlocking {
         val result = codexEditPoint("source", 1, "A") { page(turn("b", user("B")), turn("a", user("A"))) }
-        assertEquals(CodexEditPoint(null, ""), result)
+        assertEquals(CodexEditPoint("a", null), result)
     }
 
     @Test
@@ -30,7 +30,7 @@ class CodexEditTest {
                 page(turn("a", user("A")))
             }
         }
-        assertEquals(CodexEditPoint("a", ""), result)
+        assertEquals(CodexEditPoint("b", "a"), result)
     }
 
     @Test
@@ -43,12 +43,57 @@ class CodexEditTest {
             )
         }
         assertEquals("a", result.previousTurn)
-        assertEquals("<prior_context>\nUser: before\n\nAssistant: reply\n</prior_context>\n\n", result.context)
+        assertEquals(listOf("user", "assistant"), result.responseItems().map { it.jsonObject.getValue("role").jsonPrimitive.content })
+        assertTrue("after" !in result.responseItems().toString())
+        assertTrue("replace" !in result.responseItems().toString())
     }
 
     @Test
     fun changedTranscriptRefusesToSend() = runBlocking {
         val result = runCatching { codexEditPoint("source", 0, "old") { page(turn("a", user("new"))) } }
         assertTrue(result.isFailure)
+    }
+
+    @Test
+    fun interruptedPreviousTurnIsNeverUsedAsLastTurnId() = runBlocking {
+        val point = codexEditPoint("source", 0, "B") { page(turn("b", user("B")), turn("a", user("A"))) }
+        val params = point.forkParams("source", "/workspace")
+        assertEquals("b", params.getValue("beforeTurnId").jsonPrimitive.content)
+        assertTrue("lastTurnId" !in params)
+    }
+
+    @Test
+    fun nativeReplyForkExcludesNextTurnEvenAcrossPages() = runBlocking {
+        val point = codexEditPoint("source", 1, "B", CodexCut.AFTER_REPLY) {
+            if ("cursor" !in it) page(turn("c", user("C")), next = "\"older\"") else page(turn("b", user("B")))
+        }
+        assertEquals(CodexEditPoint("c", "b"), point)
+    }
+
+    @Test
+    fun latestReplyForkHasNoTruncation() = runBlocking {
+        val point = codexEditPoint("source", 0, "A", CodexCut.AFTER_REPLY) { page(turn("a", user("A"))) }
+        assertTrue("beforeTurnId" !in point.forkParams("source", "/workspace"))
+        assertEquals("a", point.previousTurn)
+    }
+
+    @Test
+    fun userForkIncludesFullPromptWithoutItsReply() = runBlocking {
+        val prompt = "x".repeat(9000)
+        val point = codexEditPoint("source", 0, prompt, CodexCut.AFTER_USER) {
+            page(turn("b", user(prompt), """{"type":"agentMessage","text":"excluded"}"""), turn("a", user("A")))
+        }
+        assertEquals("b", point.beforeTurn)
+        assertEquals("a", point.previousTurn)
+        assertTrue(prompt in point.responseItems().toString())
+        assertTrue("excluded" !in point.responseItems().toString())
+    }
+
+    @Test
+    fun unknownOrActiveThreadsMustNotBeSettled() {
+        assertTrue(codexIdleStatus("idle"))
+        assertTrue(codexIdleStatus("notLoaded"))
+        assertTrue(!codexIdleStatus("active"))
+        assertTrue(!codexIdleStatus(null))
     }
 }
