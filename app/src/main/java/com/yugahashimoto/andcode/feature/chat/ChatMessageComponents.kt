@@ -25,7 +25,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Description
@@ -478,7 +477,7 @@ private fun InlineText(
     // Agent-authored Markdown can contain file:// links: the default UriHandler would
     // forward those to another app and crash with FileUriExposedException (issue #300).
     ProvideSafeUriHandler {
-        SelectionContainer {
+        MessageSelection {
             // Resolve paragraph direction from the content (first-strong heuristic) instead of
             // the app layout direction, so mixed Arabic/English text (issue #341) is not laid out
             // with a forced base direction that visually reverses line starts and ends.
@@ -545,7 +544,9 @@ private fun LinkedText(
     // Same file:// guard as InlineText above (issue #300).
     ProvideSafeUriHandler {
         // Content-based paragraph direction for mixed RTL/LTR input (issue #341).
-        Text(text = annotated, style = style.copy(textDirection = TextDirection.Content))
+        MessageSelection {
+            Text(text = annotated, style = style.copy(textDirection = TextDirection.Content))
+        }
     }
 }
 

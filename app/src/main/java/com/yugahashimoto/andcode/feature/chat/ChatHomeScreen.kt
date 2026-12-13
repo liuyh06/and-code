@@ -359,6 +359,8 @@ fun ChatHomeScreen(
     var editId by rememberSaveable(state.sessionId) { mutableStateOf<String?>(null) }
     var revised by rememberSaveable(state.sessionId) { mutableStateOf("") }
     var attempted by rememberSaveable(state.sessionId) { mutableStateOf(false) }
+    var quote by rememberSaveable(state.sessionId, state.chatGeneration) { mutableStateOf<String?>(null) }
+    var quoteSource by rememberSaveable(state.sessionId, state.chatGeneration) { mutableStateOf<String?>(null) }
     val input = inputValue.text
     val listState = rememberLazyListState()
     var showModelPicker by remember { mutableStateOf(false) }
@@ -728,14 +730,26 @@ fun ChatHomeScreen(
                                                     ),
                                             )
                                         }
-                                        TimelineEntryRow(
-                                            entry,
-                                            onOpenActivity = { activityGroupId = it },
-                                            onOpenSubagent = onOpenSubagent,
-                                            onImageClick = { selectedImage = it },
-                                            onPreviewRequested = { url -> onPreviewRequested(PreviewTarget.Url(url)) },
-                                            onOpenProviderSettings = onOpenProviderSettings,
-                                        )
+                                        val onQuote: ((String) -> Unit)? =
+                                            if (state.isReadOnly || copyable == null) {
+                                                null
+                                            } else {
+                                                { selected ->
+                                                    quote = selected
+                                                    quoteSource = entry.id
+                                                    dismissSelection()
+                                                }
+                                            }
+                                        CompositionLocalProvider(LocalQuoteSelection provides onQuote) {
+                                            TimelineEntryRow(
+                                                entry,
+                                                onOpenActivity = { activityGroupId = it },
+                                                onOpenSubagent = onOpenSubagent,
+                                                onImageClick = { selectedImage = it },
+                                                onPreviewRequested = { url -> onPreviewRequested(PreviewTarget.Url(url)) },
+                                                onOpenProviderSettings = onOpenProviderSettings,
+                                            )
+                                        }
                                     }
                                     if (copyable != null) {
                                         val message = messagesById[copyable.id]
@@ -909,7 +923,24 @@ fun ChatHomeScreen(
                 if (state.isRunning || state.permissions.isNotEmpty() || state.pendingQuestions.isNotEmpty()) {
                     RunIndicator(state)
                 }
+                quote?.let { text ->
+                    QuotePreview(
+                        text = text,
+                        onLocate = {
+                            val index = timelineEntries.indexOfFirst { it.id == quoteSource }
+                            if (index >= 0) {
+                                scrollAnchor = scrollAnchor.copy(stickToBottom = false)
+                                coroutineScope.launch { listState.animateScrollToItem(index) }
+                            }
+                        },
+                        onRemove = {
+                            quote = null
+                            quoteSource = null
+                        },
+                    )
+                }
                 ChatComposer(
+                    hasQuote = quote != null,
                     inputValue = inputValue,
                     onInputValueChange = {
                         inputValue = it
@@ -917,13 +948,16 @@ fun ChatHomeScreen(
                     },
                     isRunning = state.isRunning,
                     onSend = { mode ->
-                        if (input.isNotBlank() || state.attachments.isNotEmpty()) {
+                        if (quote != null || input.isNotBlank() || state.attachments.isNotEmpty()) {
+                            val outgoing = quotedPrompt(quote, input)
                             haptics.perform(HapticEvent.CONFIRM)
                             if (mode == null || onSendWithBehavior == null) {
-                                onSendMessage(input)
+                                onSendMessage(outgoing)
                             } else {
-                                onSendWithBehavior(input, mode)
+                                onSendWithBehavior(outgoing, mode)
                             }
+                            quote = null
+                            quoteSource = null
                             inputValue = TextFieldValue("")
                             showSlashCommands = false
                         }
@@ -2086,6 +2120,7 @@ internal fun runDuration(seconds: Long): String =
 
 @Composable
 private fun ChatComposer(
+    hasQuote: Boolean,
     inputValue: TextFieldValue,
     onInputValueChange: (TextFieldValue) -> Unit,
     isRunning: Boolean,
@@ -2482,7 +2517,7 @@ private fun ChatComposer(
                     }
                     ComposerAction(
                         isRunning = isRunning,
-                        hasContent = input.isNotBlank() || attachments.isNotEmpty(),
+                        hasContent = hasQuote || input.isNotBlank() || attachments.isNotEmpty(),
                         supportsSteering = supportsSteering,
                         forcesQueue = forcesQueue,
                         onSend = onSend,

@@ -65,6 +65,13 @@ import java.io.IOException
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ChatViewModelTest {
+    @Test
+    fun `quoted prompt preserves the question and quotes each selected line`() {
+        assertEquals("> one\n> \n> two\n\nwhy?", quotedPrompt("one\n\ntwo", "why?"))
+        assertEquals("> one", quotedPrompt("one", ""))
+        assertEquals("/help", quotedPrompt(null, "/help"))
+    }
+
     private val secondPromptCall = "prompt:second"
     private val abortCall = "abort:s1"
     private val firstPromptCall = "prompt:first"

@@ -31,7 +31,7 @@ class ChatSelectionInstrumentedTest {
         composeRule.setContent {
             toolbar = LocalTextToolbar.current
             ChatHomeScreen(
-                state = ChatUiState(messages = listOf(reply)),
+                state = ChatUiState(messages = listOf(reply), isReadOnly = true),
                 providers = emptyList(),
                 agents = emptyList(),
                 selectedProviderId = null,
