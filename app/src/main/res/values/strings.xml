@@ -1614,4 +1614,9 @@
     <string name="diagnostics_android">Android</string>
     <string name="diagnostics_share_button">Share Diagnostics</string>
     <string name="diagnostics_share_subject">AndCode diagnostics</string>
+    <string name="run_input">Waiting for you</string>
+    <string name="run_retry">Retrying…</string>
+    <string name="run_quiet">No new output for %1$d s</string>
+    <string name="run_tool">Running %1$s</string>
+    <string name="run_finished">✓ Completed · %1$s</string>
 </resources>

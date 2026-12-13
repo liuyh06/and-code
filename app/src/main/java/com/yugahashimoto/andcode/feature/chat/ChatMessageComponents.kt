@@ -998,13 +998,11 @@ internal fun ChatDisplayShortenedNote() {
 
 @Composable
 private fun MessageFooter(entry: TimelineEntry.Footer) {
-    val minutes = entry.durationMs / 60_000L
-    val durationLabel =
-        when {
-            entry.durationMs <= 0L -> null
-            minutes < 1L -> stringResource(R.string.chat_response_duration_under_minute)
-            else -> stringResource(R.string.chat_response_duration, minutes)
-        }
+    val durationLabel = if (entry.durationMs > 0L) {
+        stringResource(R.string.run_finished, runDuration(entry.durationMs / 1000))
+    } else {
+        null
+    }
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,

@@ -654,6 +654,8 @@ data class ChatUiState(
     val pendingQuestions: List<PendingQuestionUi> = emptyList(),
     val isConnected: Boolean = false,
     val isRunning: Boolean = false,
+    val runBeganAt: Long = 0L,
+    val progressAt: Long = 0L,
     val isLoadingHistory: Boolean = false,
     /** The initial transcript read failed or timed out, so the error card offers a retry (#652). */
     val historyLoadFailed: Boolean = false,
@@ -1046,7 +1048,7 @@ class ChatViewModel(
                             }
                             return@collectLatest
                         }
-                        recordProgress()
+                        recordProgress(newRun = true)
                         if (!monitorStalls) return@collectLatest
                         while (true) {
                             awaitForeground()
@@ -1419,7 +1421,7 @@ class ChatViewModel(
                 error = null,
             )
         }
-        if (alreadyRunning) recordProgress()
+        if (alreadyRunning) recordProgress(newRun = true)
         if (parent == null) resolveParentSession(sessionId)
         refreshPendingQuestions(sessionId)
         // Snapshotted before the load so a drain below (which removes the prompt from the queue)
@@ -2347,7 +2349,7 @@ class ChatViewModel(
         if (interrupting) _uiState.value.sessionId?.let { trackUndelivered(it, bubbleId) }
         // A turn that replaces or queues behind a running one leaves isRunning true, so the stall
         // clock has to be restarted here rather than only on the idle-to-running transition.
-        recordProgress()
+        recordProgress(newRun = true)
 
         // Which chat asked, captured here because the coroutine below does not begin until the
         // dispatcher runs it - long enough for another chat to have been started. See
@@ -2580,7 +2582,7 @@ class ChatViewModel(
         }
         // A turn that replaces or queues behind a running one leaves isRunning true, so the stall
         // clock has to be restarted here rather than only on the idle-to-running transition.
-        recordProgress()
+        recordProgress(newRun = true)
 
         launchCommand(currentBackend, command, arguments, interrupting, messageIdsBeforeSend)
     }
@@ -3172,9 +3174,12 @@ class ChatViewModel(
      * Notes that the running turn produced something, which resets the stall clock and takes down
      * a warning the chat may already be showing.
      */
-    private fun recordProgress() {
+    private fun recordProgress(newRun: Boolean = false) {
         lastProgressAt = now()
-        if (_uiState.value.stall != null) _uiState.update { it.copy(stall = null) }
+        val progress = lastProgressAt
+        _uiState.update {
+            it.copy(stall = null, progressAt = progress, runBeganAt = if (newRun) progress else it.runBeganAt)
+        }
     }
 
     /**

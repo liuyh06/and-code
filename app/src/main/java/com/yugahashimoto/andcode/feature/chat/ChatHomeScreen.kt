@@ -62,9 +62,11 @@ import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.ForkRight
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.PendingActions
@@ -361,6 +363,7 @@ fun ChatHomeScreen(
     var selectedImage by remember { mutableStateOf<ChatImageSource?>(null) }
     var legacyDownload by remember { mutableStateOf<ChatImageSource?>(null) }
     val timelineEntries = remember(state.messages) { groupConversationTimeline(state.messages) }
+    val messagesById = remember(state.messages) { state.messages.associateBy { it.id } }
     val clipboardManager = LocalClipboardManager.current
     val haptics = rememberHaptics()
     val coroutineScope = rememberCoroutineScope()
@@ -668,25 +671,44 @@ fun ChatHomeScreen(
                                         is TimelineEntry.Error -> null
                                         is TimelineEntry.Footer -> null
                                     }
-                                Box(
-                                    modifier =
-                                        if (copyable == null) {
-                                            Modifier
-                                        } else {
-                                            Modifier.combinedClickable(
-                                                onClick = {},
-                                                onLongClick = { showActionSheet = copyable },
+                                Column(Modifier.fillMaxWidth()) {
+                                    Box(
+                                        modifier =
+                                            if (copyable == null) {
+                                                Modifier
+                                            } else {
+                                                Modifier.combinedClickable(
+                                                    onClick = {},
+                                                    onLongClick = { showActionSheet = copyable },
+                                                )
+                                            },
+                                    ) {
+                                        TimelineEntryRow(
+                                            entry,
+                                            onOpenActivity = { activityGroupId = it },
+                                            onOpenSubagent = onOpenSubagent,
+                                            onImageClick = { selectedImage = it },
+                                            onPreviewRequested = { url -> onPreviewRequested(PreviewTarget.Url(url)) },
+                                            onOpenProviderSettings = onOpenProviderSettings,
+                                        )
+                                    }
+                                    if (copyable != null) {
+                                        val message = messagesById[copyable.id]
+                                        val lastText = message?.parts?.lastOrNull { it is ChatPart.Text && it.text.isNotBlank() }
+                                        if (entry !is TimelineEntry.Body || entry.part === lastText) {
+                                            MessageShortcuts(
+                                                user = entry is TimelineEntry.UserMessage,
+                                                text = message?.text ?: copyable.text,
+                                                canFork = canForkSessions && !state.isReadOnly &&
+                                                    !state.isRunning && state.sessionId != null,
+                                                onFork = { onForkSession(copyable.id) },
+                                                onCopy = {
+                                                    clipboardManager.setText(AnnotatedString(it))
+                                                    haptics.perform(HapticEvent.TICK)
+                                                },
                                             )
-                                        },
-                                ) {
-                                    TimelineEntryRow(
-                                        entry,
-                                        onOpenActivity = { activityGroupId = it },
-                                        onOpenSubagent = onOpenSubagent,
-                                        onImageClick = { selectedImage = it },
-                                        onPreviewRequested = { url -> onPreviewRequested(PreviewTarget.Url(url)) },
-                                        onOpenProviderSettings = onOpenProviderSettings,
-                                    )
+                                        }
+                                    }
                                 }
                             }
                             // A run that has gone quiet says so here, in place of the "Processing"
@@ -703,7 +725,7 @@ fun ChatHomeScreen(
                                 // The runtime is waiting out a provider failure. Saying so beats a
                                 // "Processing" label that reads the same as a model that is just slow.
                                 item(key = "retry") { ChatRetryCard(retry = state.retry) }
-                            } else if (state.isRunning && timelineEntries.isNotEmpty()) {
+                            } else if (state.isReadOnly && state.isRunning && timelineEntries.isNotEmpty()) {
                                 item(key = "processing") {
                                     Text(
                                         text = stringResource(R.string.processing),
@@ -830,6 +852,9 @@ fun ChatHomeScreen(
             if (!runtimeNotReady && state.isReadOnly) {
                 SubagentReadOnlyBar()
             } else if (!runtimeNotReady) {
+                if (state.isRunning || state.permissions.isNotEmpty() || state.pendingQuestions.isNotEmpty()) {
+                    RunIndicator(state)
+                }
                 ChatComposer(
                     inputValue = inputValue,
                     onInputValueChange = {
@@ -1852,6 +1877,98 @@ private fun ChatRetryCard(retry: RunRetry) {
         }
     }
 }
+
+@Composable
+private fun MessageShortcuts(
+    user: Boolean,
+    text: String,
+    canFork: Boolean,
+    onFork: () -> Unit,
+    onCopy: (String) -> Unit,
+) {
+    var copies by remember { mutableStateOf(0) }
+    if (copies > 0) {
+        LaunchedEffect(copies) {
+            delay(1400)
+            copies = 0
+        }
+    }
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = if (user) Arrangement.End else Arrangement.Start) {
+        val tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f)
+        IconButton(onClick = onFork, enabled = canFork) {
+            Icon(
+                Icons.Default.ForkRight,
+                stringResource(R.string.action_fork_session),
+                Modifier.size(18.dp),
+                tint = if (canFork) tint else tint.copy(alpha = 0.3f),
+            )
+        }
+        if (text.isNotBlank()) {
+            IconButton(onClick = {
+                onCopy(text)
+                copies++
+            }) {
+                Icon(
+                    if (copies > 0) Icons.Default.Check else Icons.Default.ContentCopy,
+                    stringResource(R.string.action_copy),
+                    Modifier.size(18.dp),
+                    tint = if (copies > 0) MaterialTheme.colorScheme.primary else tint,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun RunIndicator(state: ChatUiState) {
+    var now by remember(state.runBeganAt) { mutableStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(state.runBeganAt) {
+        while (true) {
+            delay(1000)
+            now = System.currentTimeMillis()
+        }
+    }
+    val elapsed = if (state.runBeganAt > 0) (now - state.runBeganAt).coerceAtLeast(0) / 1000 else 0L
+    val quiet = if (state.progressAt > 0) (now - state.progressAt).coerceAtLeast(0) / 1000 else elapsed
+    val tool = remember(state.messages) {
+        state.messages.lastOrNull()?.takeUnless { it.isUser }?.let { summarizeActivity(it.parts).running }
+    }
+    val waiting = state.permissions.isNotEmpty() || state.pendingQuestions.isNotEmpty()
+    val offline = !state.isConnected || state.reconnectStalled
+    val label = when {
+        waiting -> stringResource(R.string.run_input)
+        offline -> stringResource(R.string.chat_status_disconnected)
+        state.retry != null -> stringResource(R.string.run_retry)
+        quiet >= 30 -> stringResource(R.string.run_quiet, quiet)
+        state.stall != null -> stringResource(R.string.chat_stall_title)
+        tool != null -> stringResource(R.string.run_tool, tool.name)
+        else -> stringResource(R.string.processing)
+    }
+    val paused = waiting || offline || quiet >= 30 || state.retry != null || state.stall != null
+    val dark = androidx.compose.foundation.isSystemInDarkTheme()
+    val tint = when {
+        offline && !waiting -> MaterialTheme.colorScheme.error
+        paused -> if (dark) Color(0xFFFFC66D) else Color(0xFF915000)
+        tool != null -> if (dark) Color(0xFF91C8FF) else Color(0xFF145EA1)
+        else -> if (dark) Color(0xFF79DBA6) else Color(0xFF116B42)
+    }
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        if (paused) {
+            Icon(if (offline && !waiting) Icons.Default.WarningAmber else Icons.Default.Schedule, null, Modifier.size(16.dp), tint)
+        } else {
+            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = tint)
+        }
+        Text(label, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium)
+        Text(runDuration(elapsed), style = MaterialTheme.typography.labelMedium)
+    }
+}
+
+internal fun runDuration(seconds: Long): String =
+    if (seconds < 60) "${seconds}s" else "${seconds / 60}m ${seconds % 60}s"
 
 @Composable
 private fun ChatComposer(
