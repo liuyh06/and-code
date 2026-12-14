@@ -37,7 +37,7 @@ data class TurnUsage(
 
 /**
  * One chat's turns. A chat whose runtime could not be reached has [unreadable] set and no turns; one
- * whose agent does not report usage has [untracked] set and is not read at all.
+ * without recorded usage or with an unsupported agent has [untracked] set.
  */
 data class ChatUsage(
     val ref: RuntimeSessionRef,
@@ -60,7 +60,8 @@ data class UsageProgress(
  *
  * The runtimes keep the messages, so each chat is read through its runtime a few at a time and the
  * page fills in as they arrive. Messages are read with [RuntimeTarget.listMessagesForScan], so the
- * page never makes a runtime fetch and keep a chat's whole history.
+ * page never makes a runtime fetch and keep a chat's whole history. Codex transcripts lack
+ * token counts, so Codex chats read their local usage records instead.
  *
  * Chats on a non-remote runtime, and chats whose runtime is not registered, share one pool of
  * [parallelism] permits: reading them means reading this device, and that pool is never widened.
