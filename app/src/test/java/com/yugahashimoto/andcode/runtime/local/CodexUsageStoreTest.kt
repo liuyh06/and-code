@@ -31,9 +31,14 @@ class CodexUsageStoreTest {
     fun `live usage survives reopening without importing earlier costs or fetching history`() =
         runBlocking {
             val runtime = CodexRuntime(folder.root, { error("Unexpected runtime access") })
-            fun notify(method: String, body: String) {
+
+            fun notify(
+                method: String,
+                body: String,
+            ) {
                 runtime.handleNotification(method, defaultCodexJson.parseToJsonElement(body))
             }
+
             fun record(total: Long) {
                 notify("thread/tokenUsage/updated", """{"threadId":"s","turnId":"a","tokenUsage":${sample(total)}}""")
             }
@@ -78,6 +83,32 @@ class CodexUsageStoreTest {
         assertEquals(600L, row.tokens.cache?.read)
         assertEquals(150L, row.tokens.output)
         assertEquals(50L, row.tokens.reasoning)
+    }
+
+    @Test
+    fun `a model reported before the start belongs only to the matching turn`() {
+        val store = CodexUsageStore(folder.root)
+        store.model("s", "a", "first")
+        store.record("s", "a", sample(1200))
+        assertTrue(store.read("s").isEmpty())
+        store.started("s", "a")
+        store.record("s", "a", sample(2400))
+        store.started("s", "b")
+        store.record("s", "b", sample(3600))
+        assertEquals(listOf("first", null), store.read("s").map { it.model })
+    }
+
+    @Test
+    fun `a gap credits only the last call and a corrupt ledger is preserved`() {
+        val store = CodexUsageStore(folder.root)
+        store.started("s", "a")
+        store.record("s", "a", sample(1200))
+        store.record("s", "a", sample(6000))
+        assertEquals(800L, store.read("s").single().tokens.input)
+        val ledger = folder.root.resolve("s.json")
+        ledger.writeText("invalid")
+        store.record("s", "a", sample(7200))
+        assertEquals("invalid", ledger.readText())
     }
 
     @Test
