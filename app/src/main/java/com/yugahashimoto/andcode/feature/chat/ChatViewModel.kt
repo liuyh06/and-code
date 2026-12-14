@@ -39,6 +39,7 @@ import com.yugahashimoto.andcode.runtime.LocalAgent
 import com.yugahashimoto.andcode.runtime.OpenCodeBackend
 import com.yugahashimoto.andcode.runtime.PermissionResponse
 import com.yugahashimoto.andcode.runtime.RuntimeTarget
+import com.yugahashimoto.andcode.runtime.local.CodexTarget
 import com.yugahashimoto.andcode.runtime.local.StagedSystemPrompt
 import com.yugahashimoto.andcode.runtime.local.VideoAttachmentHelper
 import kotlinx.coroutines.CancellationException
@@ -985,6 +986,7 @@ class ChatViewModel(
     private var stickySessionError: String? = null
 
     init {
+        if (backend is CodexTarget) trackCodexUsage(backend)
         pullRequestStatuses?.let(::trackPullRequests)
         streamErrorFlow?.let { flow ->
             viewModelScope.launch { flow.collect { streamError = it } }
@@ -1366,6 +1368,19 @@ class ChatViewModel(
         }
     }
 
+    // The cumulative ledger is independent of context occupancy and can change after idle.
+    private fun trackCodexUsage(target: CodexTarget) {
+        viewModelScope.launch {
+            uiState.map { it.sessionId }.distinctUntilChanged().collectLatest { id ->
+                if (id == null) return@collectLatest
+                target.observeUsage(id).collect { rows ->
+                    val usage = summarizeTokenUsage(rows.map { it.tokens })
+                    _uiState.update { if (it.sessionId == id) it.copy(sessionUsage = usage) else it }
+                }
+            }
+        }
+    }
+
     private fun refreshContextUsage(sessionId: String) {
         val currentBackend = backend ?: return
         viewModelScope.launch {
@@ -1388,7 +1403,7 @@ class ChatViewModel(
                     } else {
                         it.copy(
                             contextTokensUsed = used,
-                            sessionUsage = usage,
+                            sessionUsage = if (currentBackend is CodexTarget) it.sessionUsage else usage,
                         )
                     }
                 }
