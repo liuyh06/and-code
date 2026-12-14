@@ -8,6 +8,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import java.io.File
+import java.util.logging.Logger
 
 @Serializable
 internal data class CodexTurnUsage(
@@ -122,6 +123,18 @@ internal class CodexUsageStore(private val directory: File) {
 
     fun read(session: String): List<CodexTurnUsage> = history(file(session)).turns.values.toList()
 
+    fun readOrNull(session: String): List<CodexTurnUsage>? =
+        runCatching { read(session) }.onFailure { reportFailure("read", it) }.getOrNull()
+
+    private fun reportFailure(
+        operation: String,
+        error: Throwable,
+    ) {
+        if (error is Error) throw error
+        // Avoid logging identifiers, paths or serialized data.
+        Logger.getLogger("CodexUsageStore").warning("Could not $operation Codex usage (${error.javaClass.simpleName})")
+    }
+
     private fun file(session: String): File {
         require(session.matches(Regex("[a-zA-Z0-9_-]{1,128}")))
         return File(directory, "$session.json")
@@ -141,7 +154,10 @@ internal class CodexUsageStore(private val directory: File) {
             directory.mkdirs()
             val temporary = File(directory, "${file.name}.tmp")
             temporary.writeText(defaultCodexJson.encodeToString(updated))
-            if (!temporary.renameTo(file)) temporary.delete()
-        }
+            if (!temporary.renameTo(file)) {
+                temporary.delete()
+                error("Could not replace usage file")
+            }
+        }.onFailure { reportFailure("save", it) }
     }
 }
