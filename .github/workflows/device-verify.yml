@@ -1,0 +1,80 @@
+name: Device APK
+on:
+  workflow_dispatch:
+    inputs:
+      source:
+        description: 'Source branch, tag or commit in this fork'
+        required: true
+        type: string
+        default: personal-1252
+permissions:
+  contents: read
+jobs:
+  apk:
+    if: github.repository == 'liuyh06/and-code'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.source }}
+          persist-credentials: false
+      - name: Show selected source
+        run: git log -1 --format='%H %s'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Use pinned release runtime libraries
+        run: |
+          curl -fsSL --retry 3 https://github.com/yuga-hashimoto/and-code/releases/download/v1.2.49/and-code-v1.2.49-fdroid-release.apk -o /tmp/runtime.apk
+          echo 'deada7dc81a4a9b0c82f9f3a3019ddb362b7beda891263ad49ba346f5dac7f2c  /tmp/runtime.apk' | sha256sum -c -
+          unzip /tmp/runtime.apk 'lib/*/libopencode_android_proot*.so' 'lib/*/libandroid-shmem.so' 'lib/*/libtalloc.so' -d /tmp/runtime
+          mkdir -p build/generated
+          cp -r /tmp/runtime/lib build/generated/runtime-jni
+      - run: ./gradlew -Pandcode.fdroidBuild=true -x prepareOpenCodeRuntimeNativeLibs -x prepareOpenCodeRuntimeAssets :app:assembleFdroidDebug
+      - name: Record source and APK checksums
+        run: |
+          cd app/build/outputs/apk/fdroid/debug
+          git rev-parse HEAD > revision.txt
+          sha256sum *.apk > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: andcode-device
+          path: |
+            app/build/outputs/apk/fdroid/debug/*.apk
+            app/build/outputs/apk/fdroid/debug/revision.txt
+            app/build/outputs/apk/fdroid/debug/SHA256SUMS
+          retention-days: 3
+          if-no-files-found: error
+      - name: Run regression tests
+        run: >-
+          ./gradlew -Pandcode.fdroidBuild=true -x prepareOpenCodeRuntimeNativeLibs -x prepareOpenCodeRuntimeAssets :app:testFdroidDebugUnitTest
+          --tests '*CodexTurnOrderingTest'
+          --tests '*CodexIdleTest'
+          --tests '*AgentDisplayScreenshotTest'
+          --tests '*LocalRuntimeTargetFileEditingTest'
+          --tests '*TransportResumePlanTest'
+          --tests '*LocalRuntimeManagerTest'
+          --tests '*RuntimeActivityRepositoryTest'
+          --tests '*ChatViewModelTest'
+          --tests '*ChatSelectionResetTest'
+          --tests '*AdbSettingsViewModelTest'
+          --tests '*LocalRuntimeManagementViewModelTest'
+          --tests '*LocalRuntimeDiagnosticsTest'
+          --tests '*AdbConnectionManagerTest'
+          --tests '*AssistantActivityGroupTest'
+          --tests '*CodexHistoryTest'
+          --tests '*CodexItemParserTest'
+      - name: Upload test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results
+          path: app/build/test-results/testFdroidDebugUnitTest/*.xml
+          retention-days: 3
+          if-no-files-found: ignore
