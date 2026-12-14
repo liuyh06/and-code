@@ -47,12 +47,12 @@ final class DisplayHost {
         reader.setOnImageAvailableListener(DisplayHost::dropFrame, new Handler(thread.getLooper()));
         try {
             VirtualDisplay independent = DisplayFocus.tryCreate(
-                    Build.VERSION.SDK_INT,
+                    "old".equals(System.getenv("VERIFY_584")) ? 33 : Build.VERSION.SDK_INT,
                     DisplayManager.class,
                     Display.class,
-                    flags -> manager.createVirtualDisplay(
-                            DISPLAY_NAME, width, height, densityDpi, reader.getSurface(), flags),
-                    candidate -> candidate.getDisplay().getFlags(),
+                    flags -> { if ("deny".equals(System.getenv("VERIFY_584"))) throw new SecurityException("simulated"); return manager.createVirtualDisplay(
+                            DISPLAY_NAME, width, height, densityDpi, reader.getSurface(), flags); },
+                    candidate -> { log("candidate " + candidate.getDisplay().getDisplayId()); return "partial".equals(System.getenv("VERIFY_584")) ? 128 : candidate.getDisplay().getFlags(); },
                     VirtualDisplay::release);
             if (independent != null) {
                 log("display created with independent focus and DESTROY_CONTENT_ON_REMOVAL");
