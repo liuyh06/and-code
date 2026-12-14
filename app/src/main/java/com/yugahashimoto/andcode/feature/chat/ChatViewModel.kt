@@ -3683,19 +3683,29 @@ class ChatViewModel(
         val partId = part.id ?: messageId
         val chatPart = part.toChatPart(messageId) ?: return
         val activeInlineCallId = inlineSubagentCallId
-        if (activeInlineCallId != null) {
-            if (partId == activeInlineCallId) {
-                val run = (chatPart as? ChatPart.Tool)?.subagent as? SubagentMeta.ClaudeRun ?: return
-                _uiState.update {
-                    it.copy(
-                        messages = run.toChatMessages(),
-                        isRunning = run.state == SubagentState.STARTED,
-                        isThinking = false,
-                    )
-                }
-            }
-            return
+        if (activeInlineCallId == null) {
+            mergeStreamPart(messageId, partId, chatPart)
+        } else if (partId == activeInlineCallId) {
+            updateInlineRun(chatPart)
         }
+    }
+
+    private fun updateInlineRun(chatPart: ChatPart) {
+        val run = (chatPart as? ChatPart.Tool)?.subagent as? SubagentMeta.ClaudeRun ?: return
+        _uiState.update {
+            it.copy(
+                messages = run.toChatMessages(),
+                isRunning = run.state == SubagentState.STARTED,
+                isThinking = false,
+            )
+        }
+    }
+
+    private fun mergeStreamPart(
+        messageId: String,
+        partId: String,
+        chatPart: ChatPart,
+    ) {
         if (messageId !in streamedParts && updateSettledSubagentCard(messageId, partId, chatPart)) return
         val messageParts = streamPartsFor(messageId)
         // Deltas can arrive before the part event that introduces them (see issue #26924):
