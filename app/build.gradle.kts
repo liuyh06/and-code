@@ -145,7 +145,7 @@ android {
     }
 
     defaultConfig {
-        applicationId = "com.yugahashimoto.andcode.paste724"
+        applicationId = "com.yugahashimoto.andcode.paste724v2"
         minSdk = 26
         targetSdk = 35
         versionCode = 83
