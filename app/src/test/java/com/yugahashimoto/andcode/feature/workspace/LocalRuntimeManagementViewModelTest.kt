@@ -169,11 +169,12 @@ class LocalRuntimeManagementViewModelTest {
             // Agent-only runtimes have a Linux environment without an OpenCode server.
             val runtimeState = MutableStateFlow<LocalRuntimeStatus>(LocalRuntimeStatus.NotInstalled)
             var installCalls = 0
+            var installed = false
             val viewModel =
                 viewModel(
                     runtimeState = runtimeState,
                     runtimeEnvironmentInstalledProvider = { true },
-                    fullDevelopmentToolsInstalledProvider = { false },
+                    fullDevelopmentToolsInstalledProvider = { installed },
                     installFullDevelopmentToolsAction = { installCalls++ },
                 )
             advanceUntilIdle()
@@ -182,6 +183,11 @@ class LocalRuntimeManagementViewModelTest {
             assertFalse(viewModel.state.value.fullDevelopmentToolsInstalled)
             viewModel.installFullDevelopmentTools()
             assertEquals(1, installCalls)
+            installed = true
+            viewModel.refresh()
+            assertTrue(viewModel.state.value.isLoading)
+            assertTrue(viewModel.state.value.fullDevelopmentToolsInstalled)
+            advanceUntilIdle()
         }
 
     private fun viewModel(

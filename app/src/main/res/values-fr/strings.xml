@@ -315,7 +315,12 @@
     <string name="no_uncommitted_changes">Aucune modification non validée</string>
     <string name="open_file">Ouvrir</string>
 
-    <string name="local_runtime_screen_title">OpenCode local</string>
+    <string name="local_runtime_screen_title">Environnement d\'exécution local</string>
+    <string name="runtime_check_pending">En attente</string>
+    <string name="runtime_check_active">Vérification…</string>
+    <string name="runtime_scanning">Analyse…</string>
+    <string name="runtime_loading">Chargement…</string>
+    <string name="opencode_service_status">Service OpenCode</string>
     <string name="refresh_diagnostics_description">Actualiser les diagnostics et les informations de mise à jour</string>
     <string name="operation_failed_title">Échec de l\'opération</string>
     <string name="update_confirm_title">Mettre à jour vers OpenCode %1$s ?</string>
@@ -991,7 +996,6 @@
     <string name="side_panel_files_title">Fichiers</string>
     <string name="side_panel_files_desc">Explorateur de fichiers</string>
     <string name="action_copy">Copier</string>
-    <string name="message_actions">Actions du message</string>
     <string name="action_copy_markdown">Copier en Markdown</string>
     <string name="action_copied">Copié</string>
     <string name="tool_copy_block">Copier %1$s</string>
@@ -1634,6 +1638,4 @@
     <string name="codex_hooks_untrusted">Non approuvé</string>
     <string name="codex_hooks_modified">Modifié</string>
     <string name="codex_hooks_managed">Géré</string>
-    <string name="add_to_chat">Ajouter au chat</string>
-    <string name="remove_chat_quote">Supprimer la citation</string>
 </resources>

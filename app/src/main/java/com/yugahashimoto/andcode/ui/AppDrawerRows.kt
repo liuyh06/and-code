@@ -24,11 +24,6 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.ErrorOutline
-import androidx.compose.material.icons.automirrored.outlined.HelpOutline
-import androidx.compose.material.icons.outlined.Shield
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.ForkRight
 import androidx.compose.material.icons.automirrored.filled.ManageSearch
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Archive
@@ -60,7 +55,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -83,7 +77,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.yugahashimoto.andcode.R
 import com.yugahashimoto.andcode.core.api.PullRequestStatus
-import com.yugahashimoto.andcode.feature.chat.runDuration
 import com.yugahashimoto.andcode.runtime.LocalAgent
 import com.yugahashimoto.andcode.ui.components.HapticEvent
 import com.yugahashimoto.andcode.ui.components.SessionStatus
@@ -96,15 +89,14 @@ import com.yugahashimoto.andcode.ui.theme.AppShapes
 import com.yugahashimoto.andcode.ui.theme.CodeFontFamily
 import com.yugahashimoto.andcode.ui.theme.LocalThemeColors
 import com.yugahashimoto.andcode.ui.theme.Spacing
-import kotlinx.coroutines.delay
 
 @Composable
-internal fun DrawerHeader(action: @Composable () -> Unit) {
+internal fun DrawerHeader() {
     Row(
         modifier =
             Modifier
                 .fillMaxWidth()
-                .padding(start = 16.dp, end = 8.dp),
+                .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(9.dp),
     ) {
@@ -115,13 +107,11 @@ internal fun DrawerHeader(action: @Composable () -> Unit) {
         )
         Text(
             text = stringResource(R.string.app_name),
-            modifier = Modifier.weight(1f),
             style = MaterialTheme.typography.titleSmall,
             fontWeight = FontWeight.SemiBold,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
-        action()
     }
 }
 
@@ -378,7 +368,6 @@ internal data class DrawerChatMenuActions(
     val isPinned: Boolean,
     val onTogglePinned: () -> Unit,
     val onRename: () -> Unit,
-    val onSummarize: (() -> Unit)? = null,
     val onSelect: () -> Unit,
     val onArchive: () -> Unit,
     val onDelete: () -> Unit,
@@ -403,10 +392,6 @@ internal fun DrawerChatRow(
     /** The newest pull request this chat linked, once GitHub has reported its state. */
     pullRequest: PullRequestStatus? = null,
     menuActions: DrawerChatMenuActions? = null,
-    activityProject: String? = null,
-    startedAt: Long? = null,
-    excerpt: String = "",
-    forked: Boolean = false,
     onClick: () -> Unit,
     onToggleSelection: () -> Unit = {},
 ) {
@@ -424,11 +409,7 @@ internal fun DrawerChatRow(
                     .fillMaxWidth()
                     .padding(horizontal = 8.dp, vertical = 1.dp),
             shape = RoundedCornerShape(12.dp),
-            color = when {
-                isCurrent -> MaterialTheme.colorScheme.primaryContainer
-                isSelected -> MaterialTheme.colorScheme.surfaceVariant
-                else -> Color.Transparent
-            },
+            color = if (isCurrent || isSelected) MaterialTheme.colorScheme.surfaceVariant else Color.Transparent,
             contentColor = MaterialTheme.colorScheme.onSurface,
         ) {
             Row(
@@ -467,40 +448,20 @@ internal fun DrawerChatRow(
                     )
                 }
                 Box(modifier = Modifier.width(16.dp), contentAlignment = Alignment.Center) {
-                    val colors = LocalThemeColors.current
-                    when (status) {
-                        SessionStatus.PERMISSION -> Icon(Icons.Outlined.Shield, null, Modifier.size(16.dp), tint = colors.statusPermission)
-                        SessionStatus.WAITING -> Icon(Icons.AutoMirrored.Outlined.HelpOutline, null, Modifier.size(16.dp), tint = colors.statusPermission)
-                        SessionStatus.ERROR -> Icon(Icons.Outlined.ErrorOutline, null, Modifier.size(16.dp), tint = colors.statusError)
-                        else -> StatusDot(status = status, size = 7.dp)
-                    }
+                    StatusDot(status = status, size = 7.dp)
                 }
                 Column(modifier = Modifier.weight(1f)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            text = title,
-                            modifier = Modifier.weight(1f),
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = if (hasUnread || isActive) FontWeight.SemiBold else FontWeight.Normal,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        if (activityProject != null) ActivityTime(relativeTime, startedAt)
-                    }
-                    if (excerpt.isNotBlank()) {
-                        Text(
-                            text = excerpt,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = if (activityProject == null) 2 else 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = if (hasUnread || isActive) FontWeight.SemiBold else FontWeight.Normal,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(5.dp),
                     ) {
-                        if (forked) Icon(Icons.Default.ForkRight, stringResource(R.string.action_fork_session), Modifier.size(13.dp))
                         if (agent != null) {
                             Icon(
                                 painter = painterResource(agent.iconRes),
@@ -517,15 +478,7 @@ internal fun DrawerChatRow(
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
-                        if (activityProject != null) {
-                            Text(
-                                text = activityProject,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        } else if (relativeTime.isNotBlank()) {
+                        if (relativeTime.isNotBlank()) {
                             if (agent != null) {
                                 Text(
                                     text = "·",
@@ -613,13 +566,6 @@ private fun DrawerChatRowMenu(
                 actions.onRename()
             },
         )
-        actions.onSummarize?.let { summarize ->
-            DrawerChatMenuItem(
-                icon = Icons.Default.Refresh,
-                label = stringResource(R.string.digest_refresh),
-                onClick = { onDismiss(); summarize() },
-            )
-        }
         DrawerChatMenuItem(
             icon = Icons.Default.Checklist,
             label = stringResource(R.string.select),
@@ -676,27 +622,7 @@ private fun DrawerChatMenuItem(
 }
 
 @Composable
-private fun ActivityTime(
-    relativeTime: String,
-    startedAt: Long?,
-) {
-    val label by produceState(relativeTime, startedAt, relativeTime) {
-        if (startedAt == null) {
-            value = relativeTime
-        } else {
-            while (true) {
-                value = runDuration((System.currentTimeMillis() - startedAt).coerceAtLeast(0L) / 1000L)
-                delay(1000L)
-            }
-        }
-    }
-    Text(label, Modifier.padding(start = 4.dp), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-}
-
-@Composable
 internal fun DrawerChatRows(
-    activityView: Boolean = false,
-    startedAt: Map<String, Long> = emptyMap(),
     sessions: List<DrawerRecentSession>,
     selectedSessionIds: Set<String>,
     selectionMode: Boolean,
@@ -712,17 +638,6 @@ internal fun DrawerChatRows(
                 DrawerChatRow(
                     title = session.title.ifBlank { session.id },
                     relativeTime = session.relativeTime,
-                    activityProject = if (activityView) session.projectLabel(stringResource(R.string.drawer_project_default)) else null,
-                    startedAt = startedAt[session.id]?.takeIf { session.status == SessionStatus.RUNNING },
-                    forked = session.forked,
-                    excerpt = when {
-                        session.status == SessionStatus.PERMISSION -> stringResource(R.string.drawer_wait_approval)
-                        session.status == SessionStatus.WAITING -> stringResource(R.string.drawer_wait_answer)
-                        session.status == SessionStatus.ERROR -> stringResource(R.string.drawer_run_failed)
-                        session.summarizing -> stringResource(R.string.digest_busy)
-                        session.summaryFailed -> stringResource(R.string.digest_failed)
-                        else -> session.excerpt
-                    },
                     status = session.status,
                     hasAttention = session.hasAttention,
                     isActive = session.isActive,

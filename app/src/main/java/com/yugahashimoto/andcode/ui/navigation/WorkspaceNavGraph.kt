@@ -92,40 +92,7 @@ fun NavGraphBuilder.workspaceNavGraph(
         )
     }
 
-    composable(ADB_SETTINGS_ROUTE) {
-        val adbViewModel: AdbSettingsViewModel =
-            viewModel(
-                factory =
-                    ViewModelFactory {
-                        AdbSettingsViewModel(
-                            getString = { app.getString(it) },
-                            adbState = app.adbConnectionManager.state,
-                            adbPairAction = app.adbConnectionManager::pair,
-                            adbConnectAction = app.adbConnectionManager::connect,
-                            adbDisconnectAction = app.adbConnectionManager::disconnect,
-                            adbRefreshConnection = app.adbConnectionManager::refreshExistingConnection,
-                            adbStartDiscovery = app.adbConnectionManager::startDiscovery,
-                            adbStopDiscovery = app.adbConnectionManager::stopDiscovery,
-                        )
-                    },
-            )
-        val adbState by adbViewModel.state.collectAsState()
-        LaunchedEffect(adbViewModel) {
-            app.appForeground.foreground.collect { visible ->
-                if (visible) adbViewModel.refresh()
-            }
-        }
-        AdbSettingsScreen(
-            state = adbState,
-            onBack = { navController.popBackStack() },
-            onRefresh = adbViewModel::refresh,
-            onShowAdbPairDialog = adbViewModel::showAdbPairDialog,
-            onDismissAdbPairDialog = adbViewModel::dismissAdbPairDialog,
-            onAdbPair = adbViewModel::adbPair,
-            onAdbConnect = adbViewModel::adbConnect,
-            onAdbDisconnect = adbViewModel::adbDisconnect,
-        )
-    }
+    adbSettingsDestination(navController, app)
 
     composable(LOCAL_RUNTIME_MANAGEMENT_ROUTE) {
         val managementViewModel: LocalRuntimeManagementViewModel =
@@ -325,5 +292,45 @@ fun NavGraphBuilder.workspaceNavGraph(
                 onStopEditing = viewerViewModel::stopEditing,
             )
         }
+    }
+}
+
+private fun NavGraphBuilder.adbSettingsDestination(
+    navController: NavController,
+    app: AndCodeApplication,
+) {
+    composable(ADB_SETTINGS_ROUTE) {
+        val adbViewModel: AdbSettingsViewModel =
+            viewModel(
+                factory =
+                    ViewModelFactory {
+                        AdbSettingsViewModel(
+                            getString = { app.getString(it) },
+                            adbState = app.adbConnectionManager.state,
+                            adbPairAction = app.adbConnectionManager::pair,
+                            adbConnectAction = app.adbConnectionManager::connect,
+                            adbDisconnectAction = app.adbConnectionManager::disconnect,
+                            adbRefreshConnection = app.adbConnectionManager::refreshExistingConnection,
+                            adbStartDiscovery = app.adbConnectionManager::startDiscovery,
+                            adbStopDiscovery = app.adbConnectionManager::stopDiscovery,
+                        )
+                    },
+            )
+        val adbState by adbViewModel.state.collectAsState()
+        LaunchedEffect(adbViewModel) {
+            app.appForeground.foreground.collect { visible ->
+                if (visible) adbViewModel.refresh()
+            }
+        }
+        AdbSettingsScreen(
+            state = adbState,
+            onBack = { navController.popBackStack() },
+            onRefresh = adbViewModel::refresh,
+            onShowAdbPairDialog = adbViewModel::showAdbPairDialog,
+            onDismissAdbPairDialog = adbViewModel::dismissAdbPairDialog,
+            onAdbPair = adbViewModel::adbPair,
+            onAdbConnect = adbViewModel::adbConnect,
+            onAdbDisconnect = adbViewModel::adbDisconnect,
+        )
     }
 }

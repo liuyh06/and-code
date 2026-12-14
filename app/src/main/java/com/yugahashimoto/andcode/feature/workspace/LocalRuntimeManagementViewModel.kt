@@ -49,8 +49,6 @@ class LocalRuntimeManagementViewModel(
             LocalRuntimeManagementUiState(
                 runtimeStatus = runtimeState.value,
                 lastOperation = lastOperationState.value,
-                runtimeEnvironmentInstalled = runtimeEnvironmentInstalledProvider(),
-                fullDevelopmentToolsInstalled = fullDevelopmentToolsInstalledProvider(),
             ),
         )
     val state: StateFlow<LocalRuntimeManagementUiState> = mutableState.asStateFlow()
@@ -107,7 +105,14 @@ class LocalRuntimeManagementViewModel(
 
     private fun loadDiagnostics(force: Boolean) {
         diagnosticsJob?.cancel()
-        mutableState.update { it.copy(isLoading = true, error = null) }
+        mutableState.update {
+            it.copy(
+                isLoading = true,
+                error = null,
+                runtimeEnvironmentInstalled = runtimeEnvironmentInstalledProvider(),
+                fullDevelopmentToolsInstalled = fullDevelopmentToolsInstalledProvider(),
+            )
+        }
         diagnosticsJob =
             viewModelScope.launch {
                 runCatching {

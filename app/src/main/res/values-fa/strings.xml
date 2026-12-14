@@ -294,6 +294,11 @@
     <string name="open_file">باز کردن</string>
 
     <string name="local_runtime_screen_title">runtime(محیط اجرا) محلی</string>
+    <string name="runtime_check_pending">در انتظار بررسی</string>
+    <string name="runtime_check_active">در حال بررسی…</string>
+    <string name="runtime_scanning">در حال اسکن…</string>
+    <string name="runtime_loading">در حال بارگذاری…</string>
+    <string name="opencode_service_status">سرویس OpenCode</string>
     <string name="refresh_diagnostics_description">به‌روزرسانی تشخیص‌ها و اطلاعات به‌روزرسانی</string>
     <string name="operation_failed_title">عملیات نشد</string>
     <string name="update_confirm_title">به OpenCode %1$s به‌روزرسانی شود؟</string>
@@ -984,7 +989,6 @@
     <string name="side_panel_files_title">فایل‌ها</string>
     <string name="side_panel_files_desc">مرورگر فایل</string>
     <string name="action_copy">کپی</string>
-    <string name="message_actions">عملیات پیام</string>
     <string name="action_copy_markdown">کپی به‌صورت Markdown(مارک‌داون)</string>
     <string name="action_copied">کپی شد</string>
     <string name="tool_copy_block">کپی %1$s</string>
@@ -1640,6 +1644,4 @@
     <string name="codex_hooks_untrusted">نامطمئن</string>
     <string name="codex_hooks_modified">تغییریافته</string>
     <string name="codex_hooks_managed">مدیریت‌شده</string>
-    <string name="add_to_chat">افزودن به گفتگو</string>
-    <string name="remove_chat_quote">حذف نقل‌قول</string>
 </resources>

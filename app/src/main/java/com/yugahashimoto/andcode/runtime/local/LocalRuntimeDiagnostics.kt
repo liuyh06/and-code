@@ -4,6 +4,7 @@ import com.yugahashimoto.andcode.runtime.LocalRuntimeStatus
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -99,7 +100,7 @@ class LocalRuntimeDiagnosticsCollector(
 
     fun collect(): LocalRuntimeDiagnostics = runBlocking { collectForScreen(force = true) {} }
 
-    // Serialize scans so leaving and immediately reopening the screen reuses the first result.
+    // Serialize scans and reuse completed checks when reopening the screen.
     internal suspend fun collectForScreen(
         force: Boolean,
         onProgress: (LocalRuntimeDiagnostics) -> Unit,
@@ -153,7 +154,7 @@ class LocalRuntimeDiagnosticsCollector(
                     async(Dispatchers.IO) {
                         val bytes =
                             if (runtimeDirectory.isDirectory) {
-                                runtimeDirectory.recursiveFileBytes { total ->
+                                runtimeDirectory.recursiveFileBytes(checkActive = { ensureActive() }) { total ->
                                     publish { it.copy(runtimeBytes = total) }
                                 }
                             } else {
@@ -163,7 +164,9 @@ class LocalRuntimeDiagnosticsCollector(
                         bytes
                     }
                 for (definition in toolDefinitions(fullTools)) {
+                    ensureActive()
                     val result = checkTool(definition, installed)
+                    ensureActive()
                     publish { it.copy(tools = it.tools + result) }
                 }
                 val bytes = storage.await()
@@ -370,6 +373,7 @@ internal fun parseResidentSetBytes(statusText: String): Long? {
  */
 internal fun File.recursiveFileBytes(
     nowNanos: () -> Long = System::nanoTime,
+    checkActive: () -> Unit = {},
     onProgress: (Long) -> Unit,
 ): Long {
     var lastReport = nowNanos()
@@ -381,6 +385,7 @@ internal fun File.recursiveFileBytes(
                 file: Path,
                 attrs: BasicFileAttributes,
             ): FileVisitResult {
+                checkActive()
                 if (attrs.isRegularFile) {
                     total += attrs.size()
                     val now = nowNanos()
@@ -396,13 +401,19 @@ internal fun File.recursiveFileBytes(
             override fun visitFileFailed(
                 file: Path,
                 exc: IOException,
-            ): FileVisitResult = FileVisitResult.CONTINUE
+            ): FileVisitResult {
+                checkActive()
+                return FileVisitResult.CONTINUE
+            }
 
             // So is a directory whose listing fails part-way (the default rethrows).
             override fun postVisitDirectory(
                 dir: Path,
                 exc: IOException?,
-            ): FileVisitResult = FileVisitResult.CONTINUE
+            ): FileVisitResult {
+                checkActive()
+                return FileVisitResult.CONTINUE
+            }
         },
     )
     return total

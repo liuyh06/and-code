@@ -524,7 +524,6 @@ fun NavGraphBuilder.settingsNavGraph(
             onOpenMcp = { navController.navigate(ROUTE_SETTINGS_MCP_CODEX) },
             onBack = { navController.popBackStack() },
             onRemove = app.codexController::uninstall,
-            summarySettings = { com.yugahashimoto.andcode.feature.settings.CodexSummarySettings(app) },
         )
     }
 

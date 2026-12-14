@@ -20,28 +20,6 @@ class AssistantActivityGroupTest {
     ) = ChatMessage(id = id, isUser = false, parts = parts.toList())
 
     @Test
-    fun `shortcuts wait for completion and copy only the final body`() {
-        val reply = assistant("m", ChatPart.Text("p", "checking"), tool("a", "bash"), ChatPart.Text("f", "answer"))
-        val messages = listOf(reply)
-        val rows = groupConversationTimeline(messages)
-        assertTrue(replyActionsByRow(rows, messages, true).isEmpty())
-        assertTrue(replyActionsByRow(rows, listOf(reply.copy(isStreaming = true)), false).isEmpty())
-        assertEquals(mapOf("body:f" to ReplyActions("m", "answer")), replyActionsByRow(rows, messages, false))
-    }
-
-    @Test
-    fun `completed turn shortcuts stay after its last tool and before its footer during next turn`() {
-        val messages = listOf(
-            assistant("one", ChatPart.Text("f", "answer")),
-            assistant("two", tool("a", "bash")).copy(completedAt = 100),
-            ChatMessage(id = "u", isUser = true),
-            assistant("three", ChatPart.Text("next", "working")),
-        )
-        val rows = groupConversationTimeline(messages)
-        assertEquals(mapOf("activity:a" to ReplyActions("two", "answer")), replyActionsByRow(rows, messages, true))
-    }
-
-    @Test
     fun `collapses a consecutive run of tools into one activity entry`() {
         val entries =
             groupConversationTimeline(

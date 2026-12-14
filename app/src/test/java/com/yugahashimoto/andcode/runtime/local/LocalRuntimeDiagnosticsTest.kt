@@ -1,6 +1,8 @@
 package com.yugahashimoto.andcode.runtime.local
 
 import com.yugahashimoto.andcode.runtime.LocalRuntimeStatus
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -11,9 +13,36 @@ import org.junit.rules.TemporaryFolder
 import java.nio.file.Files
 import java.nio.file.Paths
 
+private const val TEST_RUNTIME_ABI = "arm64-v8a"
+
 class LocalRuntimeDiagnosticsTest {
     @get:Rule
     val temporaryFolder = TemporaryFolder()
+
+    @Test
+    fun `leaving the screen stops the scan before the next command`() =
+        runBlocking {
+            var commands = 0
+            val scan =
+                launch {
+                    val collector =
+                        LocalRuntimeDiagnosticsCollector(
+                            runtimeDirectory = temporaryFolder.newFolder("cancelled"),
+                            abi = TEST_RUNTIME_ABI,
+                            statusProvider = { LocalRuntimeStatus.Stopped("1.0", 4097) },
+                            processMetricsProvider = { null },
+                            commandExecutor = {
+                                commands++
+                                cancel()
+                                LocalRuntimeCommandResult(0, "done")
+                            },
+                        )
+                    collector.collectForScreen(false) {}
+                }
+            scan.join()
+            assertTrue(scan.isCancelled)
+            assertEquals(1, commands)
+        }
 
     @Test
     fun `storage progress reports cumulative bytes without publishing every file`() {
@@ -41,7 +70,7 @@ class LocalRuntimeDiagnosticsTest {
             val collector =
                 LocalRuntimeDiagnosticsCollector(
                     runtimeDirectory = runtime,
-                    abi = "arm64-v8a",
+                    abi = TEST_RUNTIME_ABI,
                     statusProvider = { LocalRuntimeStatus.Stopped("1.0", 4097) },
                     processMetricsProvider = { null },
                     freeBytesProvider = { free },
@@ -101,7 +130,7 @@ class LocalRuntimeDiagnosticsTest {
         val collector =
             LocalRuntimeDiagnosticsCollector(
                 runtimeDirectory = runtime,
-                abi = "arm64-v8a",
+                abi = TEST_RUNTIME_ABI,
                 statusProvider = { LocalRuntimeStatus.Ready("1.18.3", 4097) },
                 freeBytesProvider = { 500L },
                 processMetricsProvider = {
@@ -115,7 +144,7 @@ class LocalRuntimeDiagnosticsTest {
         val result = collector.collect()
 
         assertEquals("1.18.3", result.version)
-        assertEquals("arm64-v8a", result.abi)
+        assertEquals(TEST_RUNTIME_ABI, result.abi)
         assertEquals(4097, result.port)
         assertEquals(30L + "first\nsecond\nsecret-free-last\n".toByteArray().size, result.runtimeBytes)
         assertEquals(500L, result.freeBytes)
@@ -148,7 +177,7 @@ class LocalRuntimeDiagnosticsTest {
         val collector =
             LocalRuntimeDiagnosticsCollector(
                 runtimeDirectory = runtime,
-                abi = "arm64-v8a",
+                abi = TEST_RUNTIME_ABI,
                 statusProvider = { LocalRuntimeStatus.NotInstalled },
                 freeBytesProvider = { 0L },
                 processMetricsProvider = { null },
@@ -191,7 +220,7 @@ class LocalRuntimeDiagnosticsTest {
         val collector =
             LocalRuntimeDiagnosticsCollector(
                 runtimeDirectory = runtime,
-                abi = "arm64-v8a",
+                abi = TEST_RUNTIME_ABI,
                 // What LocalRuntimeManager reports when the environment has no OpenCode.
                 statusProvider = { LocalRuntimeStatus.NotInstalled },
                 freeBytesProvider = { 0L },
@@ -222,7 +251,7 @@ class LocalRuntimeDiagnosticsTest {
         val collector =
             LocalRuntimeDiagnosticsCollector(
                 runtimeDirectory = runtime,
-                abi = "arm64-v8a",
+                abi = TEST_RUNTIME_ABI,
                 statusProvider = { LocalRuntimeStatus.Ready("1.18.3", 4097) },
                 processMetricsProvider = { null },
                 commandExecutor = { LocalRuntimeCommandResult(0, "installed") },

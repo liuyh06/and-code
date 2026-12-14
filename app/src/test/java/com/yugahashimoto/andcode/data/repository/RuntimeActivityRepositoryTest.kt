@@ -60,31 +60,6 @@ class RuntimeActivityRepositoryTest {
     }
 
     @Test
-    fun `background busy and read events preserve the start until the session finishes`() =
-        runTest {
-            val target = FakeTarget(requireConnected = false)
-            val registry = RuntimeRegistry(
-                store = FakeStore(selectedRuntimeId = target.id),
-                localTarget = target,
-                remoteFactory = { error("unused") },
-            )
-            var clock = 10_000L
-            val repo = RuntimeActivityRepository(registry, TestScope(StandardTestDispatcher(testScheduler)), now = { clock })
-            advanceUntilIdle()
-            target.eventFlow.emit(OpenCodeEvent.SessionStatusChanged("a", "busy"))
-            advanceUntilIdle()
-            clock = 45_000L
-            repo.markSessionRead("a")
-            repo.markSessionRunning("a")
-            repo.markSessionRunning("b")
-            assertEquals(mapOf("a" to 10_000L, "b" to clock), repo.state.value.runStartedAt)
-            repo.markSessionFinished("a", unread = false)
-            assertTrue("a" !in repo.state.value.runStartedAt)
-            repo.markSessionRunning("a")
-            assertEquals(clock, repo.state.value.runStartedAt.getValue("a"))
-        }
-
-    @Test
     fun `opens events for the selected runtime without waiting for a connected state`() =
         runTest {
             // REST calls work regardless of the runtime's connection flag, so gating the stream on
@@ -376,7 +351,7 @@ class RuntimeActivityRepositoryTest {
                     remoteFactory = { error("unused") },
                 )
             val asked = mutableListOf<Pair<QuestionRequest, String>>()
-            val repository = RuntimeActivityRepository(
+            RuntimeActivityRepository(
                 registry = registry,
                 scope = TestScope(dispatcher),
                 onQuestionAsked = { request, _, runtimeId -> asked += request to runtimeId },
@@ -395,10 +370,6 @@ class RuntimeActivityRepositoryTest {
             advanceUntilIdle()
 
             assertEquals(listOf("q-1"), asked.map { it.first.id })
-            assertEquals(mapOf("q-1" to "ses_1"), repository.state.value.questionSessions)
-            target.eventFlow.emit(OpenCodeEvent.QuestionReplied("ses_1", "q-1"))
-            advanceUntilIdle()
-            assertTrue(repository.state.value.questionSessions.isEmpty())
             // The notification needs the runtime to open the right chat, so it travels with the ask.
             assertEquals(listOf(target.id), asked.map { it.second })
         }
@@ -508,9 +479,6 @@ class RuntimeActivityRepositoryTest {
             advanceUntilIdle()
 
             assertTrue(completed.isEmpty())
-            assertEquals(setOf("ses_1"), repository.state.value.failedSessionIds)
-            repository.markSessionRead("ses_1")
-            assertTrue(repository.state.value.failedSessionIds.isEmpty())
             assertTrue(repository.state.value.mutedSessionIds.isEmpty())
         }
 

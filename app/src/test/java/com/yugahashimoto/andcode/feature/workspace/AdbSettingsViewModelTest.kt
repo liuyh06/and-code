@@ -17,6 +17,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 
+private const val TEST_PAIRING_CODE = "123456"
+
 @OptIn(ExperimentalCoroutinesApi::class)
 class AdbSettingsViewModelTest {
     private val dispatcher = StandardTestDispatcher()
@@ -89,7 +91,7 @@ class AdbSettingsViewModelTest {
             advanceUntilIdle()
 
             viewModel.showAdbPairDialog()
-            viewModel.adbPair(37123, "123456")
+            viewModel.adbPair(37123, TEST_PAIRING_CODE)
             advanceUntilIdle()
 
             assertFalse(viewModel.state.value.showAdbPairDialog)
@@ -106,7 +108,7 @@ class AdbSettingsViewModelTest {
             advanceUntilIdle()
 
             viewModel.showAdbPairDialog()
-            viewModel.adbPair(37123, "123456")
+            viewModel.adbPair(37123, TEST_PAIRING_CODE)
             advanceUntilIdle()
 
             // Shown in the dialog the user is looking at, not behind it.
@@ -136,7 +138,7 @@ class AdbSettingsViewModelTest {
                 )
             advanceUntilIdle()
 
-            viewModel.adbPair(37123, "123456")
+            viewModel.adbPair(37123, TEST_PAIRING_CODE)
             advanceUntilIdle()
 
             val message = viewModel.state.value.adbPairError.orEmpty()

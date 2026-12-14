@@ -323,7 +323,12 @@
     <string name="no_uncommitted_changes">Нет незафиксированных изменений</string>
     <string name="open_file">Открыть</string>
 
-    <string name="local_runtime_screen_title">Локальный OpenCode</string>
+    <string name="local_runtime_screen_title">Локальная среда выполнения</string>
+    <string name="runtime_check_pending">Ожидание</string>
+    <string name="runtime_check_active">Проверка…</string>
+    <string name="runtime_scanning">Сканирование…</string>
+    <string name="runtime_loading">Загрузка…</string>
+    <string name="opencode_service_status">Служба OpenCode</string>
     <string name="refresh_diagnostics_description">Обновить диагностику и информацию об обновлении</string>
     <string name="operation_failed_title">Операция не удалась</string>
     <string name="update_confirm_title">Обновить до OpenCode %1$s?</string>
@@ -1000,7 +1005,6 @@
     <string name="side_panel_files_title">Файлы</string>
     <string name="side_panel_files_desc">Проводник файлов</string>
     <string name="action_copy">Копировать</string>
-    <string name="message_actions">Действия с сообщением</string>
     <string name="action_copy_markdown">Копировать как Markdown</string>
     <string name="action_copied">Скопировано</string>
     <string name="tool_copy_block">Скопировать %1$s</string>
@@ -1655,6 +1659,4 @@
     <string name="codex_hooks_untrusted">Недоверенный</string>
     <string name="codex_hooks_modified">Изменённый</string>
     <string name="codex_hooks_managed">Управляемый</string>
-    <string name="add_to_chat">Добавить в чат</string>
-    <string name="remove_chat_quote">Убрать цитату</string>
 </resources>
