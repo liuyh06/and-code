@@ -17,12 +17,15 @@ import androidx.compose.ui.input.pointer.pointerInput
  * screens that render Markdown without providing one leave the local null.
  */
 @Stable
-internal class ChatSelectionReset {
+internal class ChatSelectionReset(
+    private val clearComposerSelection: () -> Unit = {},
+) {
     var generation: Int by mutableIntStateOf(0)
         private set
 
     fun reset() {
         generation += 1
+        clearComposerSelection()
     }
 }
 
