@@ -26,12 +26,15 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 
+private const val QUESTION = "Question"
+private const val DRAFT = "draft"
+
 @RunWith(AndroidJUnit4::class)
 class MessageActionsInstrumentedTest {
     @get:Rule
     val composeRule = createAndroidComposeRule<ComponentActivity>()
 
-    private lateinit var toolbar: TextToolbar
+    private var toolbar: TextToolbar? = null
 
     private fun showMessage(
         text: String,
@@ -68,73 +71,73 @@ class MessageActionsInstrumentedTest {
 
     @Test
     fun tappingInsideEmptyComposerDismissesPasteMenuAndKeepsFocus() {
-        showMessage("Question", isUser = true)
-        val input = composeRule.onNodeWithTag("chat-message-input")
+        showMessage(QUESTION, isUser = true)
+        val input = composeRule.onNodeWithTag(COMPOSER_INPUT_TAG)
         input.performTouchInput { click() }
         repeat(2) {
             input.performTouchInput { longClick(center.copy(x = 5f)) }
-            composeRule.waitUntil(5_000) { toolbar.status == TextToolbarStatus.Shown }
+            composeRule.waitUntil(5_000) { toolbar?.status == TextToolbarStatus.Shown }
             input.performTouchInput { click(center.copy(x = center.x * 1.5f)) }
-            composeRule.runOnIdle { assertTrue(toolbar.status == TextToolbarStatus.Hidden) }
+            composeRule.runOnIdle { assertTrue(toolbar?.status == TextToolbarStatus.Hidden) }
             input.assertIsFocused()
         }
-        input.performTextInput("draft")
-        input.assertTextContains("draft")
+        input.performTextInput(DRAFT)
+        input.assertTextContains(DRAFT)
     }
 
     @Test
     fun dismissingMenuInsideComposerUsesTappedCursorPosition() {
-        showMessage("Question", isUser = true)
-        val input = composeRule.onNodeWithTag("chat-message-input")
-        input.performTextInput("draft")
+        showMessage(QUESTION, isUser = true)
+        val input = composeRule.onNodeWithTag(COMPOSER_INPUT_TAG)
+        input.performTextInput(DRAFT)
         input.performTouchInput { longClick(center.copy(x = center.x * 1.5f)) }
-        composeRule.waitUntil(5_000) { toolbar.status == TextToolbarStatus.Shown }
+        composeRule.waitUntil(5_000) { toolbar?.status == TextToolbarStatus.Shown }
         input.performTouchInput { click(center.copy(x = 1f)) }
-        composeRule.runOnIdle { assertTrue(toolbar.status == TextToolbarStatus.Hidden) }
+        composeRule.runOnIdle { assertTrue(toolbar?.status == TextToolbarStatus.Hidden) }
         input.assertIsFocused().performTextInput("!")
-        input.assertTextContains("!draft")
+        input.assertTextContains("!$DRAFT")
     }
 
     @Test
     fun tappingChatDismissesComposerToolbarWithoutLosingDraftOrFocus() {
-        showMessage("Question", isUser = true)
-        val input = composeRule.onNodeWithTag("chat-message-input")
-        input.performTextInput("draft")
+        showMessage(QUESTION, isUser = true)
+        val input = composeRule.onNodeWithTag(COMPOSER_INPUT_TAG)
+        input.performTextInput(DRAFT)
         input.performTouchInput { longClick(center.copy(x = 5f)) }
-        composeRule.waitUntil(5_000) { toolbar.status == TextToolbarStatus.Shown }
+        composeRule.waitUntil(5_000) { toolbar?.status == TextToolbarStatus.Shown }
         assertFalse(input.fetchSemanticsNode().config[SemanticsProperties.TextSelectionRange].collapsed)
 
-        composeRule.onNodeWithText("Question", useUnmergedTree = true).performTouchInput { click() }
+        composeRule.onNodeWithText(QUESTION, useUnmergedTree = true).performTouchInput { click() }
 
         // A transient Hidden state before the collapsed selection is laid out is insufficient.
         composeRule.waitForIdle()
-        composeRule.runOnIdle { assertTrue(toolbar.status == TextToolbarStatus.Hidden) }
-        input.assertIsFocused().assertTextContains("draft")
+        composeRule.runOnIdle { assertTrue(toolbar?.status == TextToolbarStatus.Hidden) }
+        input.assertIsFocused().assertTextContains(DRAFT)
         assertTrue(input.fetchSemanticsNode().config[SemanticsProperties.TextSelectionRange].collapsed)
         input.performTextInput("!")
-        input.assertTextContains("draft!")
+        input.assertTextContains("$DRAFT!")
     }
 
     @Test
     fun tappingChatClosesMenuWithCollapsedCursorAndKeepsEditing() {
-        showMessage("Question", isUser = true)
-        val input = composeRule.onNodeWithTag("chat-message-input")
+        showMessage(QUESTION, isUser = true)
+        val input = composeRule.onNodeWithTag(COMPOSER_INPUT_TAG)
         input.performTextInput("abc")
         input.performTouchInput { longClick(center.copy(x = center.x * 1.5f)) }
-        composeRule.waitUntil(5_000) { toolbar.status == TextToolbarStatus.Shown }
+        composeRule.waitUntil(5_000) { toolbar?.status == TextToolbarStatus.Shown }
         assertTrue(input.fetchSemanticsNode().config[SemanticsProperties.TextSelectionRange].collapsed)
 
-        composeRule.onNodeWithText("Question", useUnmergedTree = true).performTouchInput { click() }
+        composeRule.onNodeWithText(QUESTION, useUnmergedTree = true).performTouchInput { click() }
 
-        composeRule.runOnIdle { assertTrue(toolbar.status == TextToolbarStatus.Hidden) }
+        composeRule.runOnIdle { assertTrue(toolbar?.status == TextToolbarStatus.Hidden) }
         input.assertIsFocused().performTextInput("d")
         input.assertTextContains("abcd")
     }
 
     @Test
     fun longPressOnUserMessageOpensActions() {
-        showMessage("Question", isUser = true)
-        assertLongPressOpensActions("Question")
+        showMessage(QUESTION, isUser = true)
+        assertLongPressOpensActions(QUESTION)
     }
 
     @Test
