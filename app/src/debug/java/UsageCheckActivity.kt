@@ -48,7 +48,7 @@ class UsageCheckActivity : ComponentActivity() {
                 check(report.agents.single().totals.tokens==2400L && report.models.single().key.endsWith("fixture-model"))
                 Log.i("UsageFixture","PASS reopened="+old.isNotEmpty()+" totals="+report.totals)
                 val vm=ChatViewModel(target)
-                fun open(id:String) = vm.openSession(id, branchHistory=emptyList())
+                fun open(id:String) = vm.openSession(id)
                 suspend fun verify(id:String,expected:Long?) {
                     open(id)
                     withTimeout(5000){vm.uiState.first { it.sessionId==id && it.sessionUsage?.totalTokens==expected }}
