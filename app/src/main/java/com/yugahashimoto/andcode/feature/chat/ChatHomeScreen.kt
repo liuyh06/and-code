@@ -110,7 +110,6 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
@@ -129,6 +128,7 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalTextToolbar
+import androidx.compose.ui.platform.TextToolbarStatus
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -361,7 +361,6 @@ fun ChatHomeScreen(
     val listState = rememberLazyListState()
     val selectionReset = remember { ChatSelectionReset() }
     val textToolbar = LocalTextToolbar.current
-    var composerFocused by remember { mutableStateOf(false) }
     var showModelPicker by remember { mutableStateOf(false) }
     var showRateLimitSheet by remember { mutableStateOf(false) }
     val errorKind = classifyChatError(state.error)
@@ -657,7 +656,7 @@ fun ChatHomeScreen(
                             // focused and leave the gesture available for scrolling or selection.
                             awaitEachGesture {
                                 awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                                if (composerFocused) textToolbar.hide()
+                                if (textToolbar.status == TextToolbarStatus.Shown) textToolbar.hide()
                             }
                         },
             ) {
@@ -871,7 +870,6 @@ fun ChatHomeScreen(
             } else if (!runtimeNotReady) {
                 ChatComposer(
                     inputValue = inputValue,
-                    onInputFocusChanged = { composerFocused = it },
                     onInputValueChange = {
                         inputValue = it
                         showSlashCommands = it.text.startsWith("/")
@@ -1931,7 +1929,6 @@ private fun ChatRetryCard(retry: RunRetry) {
 @Composable
 private fun ChatComposer(
     inputValue: TextFieldValue,
-    onInputFocusChanged: (Boolean) -> Unit,
     onInputValueChange: (TextFieldValue) -> Unit,
     isRunning: Boolean,
     onSend: (SendBehavior?) -> Unit,
@@ -2177,7 +2174,6 @@ private fun ChatComposer(
                                 Modifier
                                     .fillMaxWidth()
                                     .testTag("chat-message-input")
-                                    .onFocusChanged { onInputFocusChanged(it.isFocused) }
                                     .onPreviewKeyEvent { event ->
                                         val pasteImage =
                                             event.type == KeyEventType.KeyDown &&
