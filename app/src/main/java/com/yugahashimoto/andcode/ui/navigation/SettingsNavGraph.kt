@@ -101,6 +101,7 @@ fun NavGraphBuilder.settingsNavGraph(
             onOpenProviderSettings = { navController.navigate(ROUTE_SETTINGS_PROVIDERS) },
             onOpenAgentSettings = { navController.navigate(ROUTE_SETTINGS_AGENTS) },
             onOpenGitHubSettings = { navController.navigate(ROUTE_SETTINGS_GITHUB) },
+            onOpenAdb = { navController.navigate(ADB_SETTINGS_ROUTE) },
             onOpenLocalRuntime = { navController.navigate(LOCAL_RUNTIME_MANAGEMENT_ROUTE) },
             onOpenGuestBrowser = { navController.navigate(ROUTE_GUEST_BROWSER) },
             guestBrowserAgentControlEnabled = preferences().guestBrowserAgentControlEnabled,
@@ -523,6 +524,7 @@ fun NavGraphBuilder.settingsNavGraph(
             onOpenMcp = { navController.navigate(ROUTE_SETTINGS_MCP_CODEX) },
             onBack = { navController.popBackStack() },
             onRemove = app.codexController::uninstall,
+            summarySettings = { com.yugahashimoto.andcode.feature.settings.CodexSummarySettings(app) },
         )
     }
 

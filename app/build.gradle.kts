@@ -145,11 +145,11 @@ android {
     }
 
     defaultConfig {
-        applicationId = "com.yugahashimoto.andcode.msgcheck"
+        applicationId = "com.yugahashimoto.andcode.personal"
         minSdk = 26
         targetSdk = 35
-        versionCode = 82
-        versionName = "1.2.51"
+        versionCode = 83
+        versionName = "1.2.52"
         buildConfigField("String", "GITHUB_CLIENT_ID", "\"$githubClientId\"")
         buildConfigField("boolean", "IS_PLAY_DISTRIBUTION", "false")
 
@@ -447,14 +447,5 @@ tasks.register("generateNoticeAggregate") {
                 sections.joinToString("\n"),
         )
         println("Wrote ${sections.size} embedded NOTICE file(s) out of ${artifacts.size} artifacts to ${outputFile.path}")
-    }
-}
-
-tasks.matching { it.name == "assembleFdroidDebug" }.configureEach {
-    dependsOn("assembleFdroidDebugAndroidTest")
-    val out = layout.buildDirectory.dir("outputs/apk")
-    doLast {
-        val apk = out.get().file("androidTest/fdroid/debug/app-fdroid-debug-androidTest.apk").asFile
-        apk.copyTo(out.get().file("fdroid/debug/" + apk.name).asFile, overwrite = true)
     }
 }

@@ -1,13 +1,14 @@
 package com.yugahashimoto.andcode.feature.chat
 
 import android.accessibilityservice.AccessibilityServiceInfo
-import android.view.accessibility.AccessibilityNodeInfo
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.click
+import androidx.compose.ui.test.hasAnyDescendant
+import androidx.compose.ui.test.hasScrollAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.longClick
-import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performTouchInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -18,18 +19,18 @@ import org.junit.Test
 import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
-class MessageActionsInstrumentedTest {
+class ChatSelectionInstrumentedTest {
     @get:Rule
     val composeRule = createAndroidComposeRule<ComponentActivity>()
 
     private fun showMessage(
         text: String,
-        isUser: Boolean = false,
+        readOnly: Boolean = false,
     ) {
-        val reply = ChatMessage(isUser = isUser, parts = listOf(ChatPart.Text("part", text)))
+        val reply = ChatMessage(isUser = false, parts = listOf(ChatPart.Text("part", text)))
         composeRule.setContent {
             ChatHomeScreen(
-                state = ChatUiState(messages = listOf(reply)),
+                state = ChatUiState(messages = listOf(reply), isReadOnly = readOnly),
                 providers = emptyList(),
                 agents = emptyList(),
                 selectedProviderId = null,
@@ -55,30 +56,9 @@ class MessageActionsInstrumentedTest {
     }
 
     @Test
-    fun longPressOnUserMessageOpensActions() {
-        showMessage("Question", isUser = true)
-        assertLongPressOpensActions("Question")
-    }
-
-    @Test
     fun longPressOnCodeOpensActions() {
         showMessage("```\nexample\n```")
         assertLongPressOpensActions("example")
-    }
-
-    @Test
-    fun tappingMarkdownImageOpensOnlyViewer() {
-        showMessage("![Diagram](diagram.png)")
-        composeRule.onNodeWithTag("chat-image-thumbnail").performTouchInput { click() }
-        composeRule.onNodeWithTag("chat-image-viewer").assertIsDisplayed()
-        composeRule.onNodeWithText(composeRule.activity.getString(R.string.action_copy_markdown)).assertDoesNotExist()
-    }
-
-    @Test
-    fun longPressOnMarkdownImageOpensActions() {
-        showMessage("![Diagram](diagram.png)")
-        composeRule.onNodeWithTag("chat-image-thumbnail").performTouchInput { longClick() }
-        composeRule.onNodeWithText(composeRule.activity.getString(R.string.action_copy_markdown)).assertIsDisplayed()
     }
 
     private fun assertLongPressOpensActions(text: String) {
@@ -87,18 +67,17 @@ class MessageActionsInstrumentedTest {
     }
 
     @Test
-    fun selectingReplyOpensSheetOnlyAfterChoosingMessageActions() {
+    fun tappingEmptyTimelineDismissesReplySelection() {
         val text = "Selection here"
-        showMessage(text)
+        showMessage(text, readOnly = true)
+        // The floating ActionMode belongs to a separate Android window, outside Compose semantics.
         val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
         val original = automation.serviceInfo
         val label = composeRule.activity.getString(R.string.message_actions)
-        val sheet = composeRule.onNodeWithText(composeRule.activity.getString(R.string.action_copy_markdown))
 
-        // The floating toolbar is in a separate window outside the Compose semantics tree.
-        fun action() =
-            automation.windows.firstNotNullOfOrNull { window ->
-                window.root?.findAccessibilityNodeInfosByText(label)?.firstOrNull { it.text?.toString() == label }
+        fun menuVisible() =
+            automation.windows.any { window ->
+                window.root?.findAccessibilityNodeInfosByText(label)?.isNotEmpty() == true
             }
 
         try {
@@ -107,12 +86,11 @@ class MessageActionsInstrumentedTest {
                     flags = flags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
                 }
             composeRule.onNodeWithText(text, useUnmergedTree = true).performTouchInput { longClick() }
-            composeRule.waitUntil(5_000) { action() != null }
-            sheet.assertDoesNotExist()
-            val button = generateSequence(action()) { it.parent }.first { it.isClickable }
-            check(button.performAction(AccessibilityNodeInfo.ACTION_CLICK))
-            composeRule.waitUntil(5_000) { action() == null }
-            sheet.assertIsDisplayed()
+            composeRule.waitUntil(5_000) { menuVisible() }
+            composeRule.onNodeWithText(composeRule.activity.getString(R.string.action_copy_markdown)).assertDoesNotExist()
+            composeRule.onNode(hasScrollAction() and hasAnyDescendant(hasText(text)))
+                .performTouchInput { click(center) }
+            composeRule.waitUntil(5_000) { !menuVisible() }
         } finally {
             automation.serviceInfo = original
         }

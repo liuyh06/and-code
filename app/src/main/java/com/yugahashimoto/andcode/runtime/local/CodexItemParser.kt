@@ -33,7 +33,9 @@ import kotlinx.serialization.json.jsonObject
  * several parts, the same grouping [ClaudeStreamJsonParser] uses for a Claude Code turn's tool calls
  * and text. A `userMessage` item is its own message instead, keyed by the item's own id.
  */
-class CodexItemParser {
+class CodexItemParser(
+    private val storedMessages: ((String) -> List<OpenCodeMessage>)? = null,
+) {
     data class Parsed(
         val events: List<OpenCodeEvent> = emptyList(),
         val messages: List<OpenCodeMessage> = emptyList(),
@@ -63,6 +65,9 @@ class CodexItemParser {
         params: JsonObject?,
     ): Parsed {
         val body = params ?: return Parsed()
+        if (method == "item/completed" && storedMessages != null) {
+            completedBackgroundCommand(sessionId, body)?.let { return it }
+        }
         return when (method) {
             "item/started", "item/completed" -> handleItem(sessionId, body)
             "item/agentMessage/delta" -> handleAgentMessageDelta(sessionId, body)
@@ -71,6 +76,34 @@ class CodexItemParser {
             "error" -> handleError(sessionId, body)
             else -> Parsed()
         }
+    }
+
+    // A completion after turn/completed must not recreate a one-part turn and overwrite the reply.
+    private fun completedBackgroundCommand(sessionId: String, body: JsonObject): Parsed? {
+        val turnId = body.string("turnId") ?: return null
+        if (turnId in turns) return null
+        val item = body["item"] as? JsonObject ?: return null
+        if (item.string("type") != "commandExecution") return null
+        val id = item.string("id") ?: return null
+        val prefix = "codex-turn-$turnId"
+        val messages = storedMessages?.invoke(sessionId).orEmpty().filter {
+            it.info.id == prefix || it.info.id.startsWith("$prefix-after-")
+        }
+        val saved = messages.lastOrNull { message -> message.parts.any { it.id == id } }
+            ?: messages.lastOrNull { it.info.time.completed != null } ?: return null
+        val part = itemToPart(sessionId, saved.info.id, item) ?: return null
+        val parts = saved.parts.toMutableList()
+        val index = parts.indexOfFirst { it.id == id }
+        if (index >= 0) {
+            parts[index] = part
+        } else {
+            val text = parts.indexOfLast { it.type == "text" && !it.text.isNullOrBlank() }
+            parts.add(if (text < 0) parts.size else text, part)
+        }
+        return Parsed(
+            events = listOf(OpenCodeEvent.MessagePartUpdated(part, settled = true)),
+            messages = listOf(saved.copy(parts = parts)),
+        )
     }
 
     private fun handleTurnCompleted(
@@ -106,16 +139,21 @@ class CodexItemParser {
         val partId = "$itemId-text"
         // A process update can arrive between a delta and item/completed. Keep
         // the stream in the same part as the final item, which replaces it.
-        val previous = turn.messages[messageId]?.parts?.firstOrNull { it.id == partId }
-        val part =
-            OpenCodePart(
-                id = partId,
-                sessionId = sessionId,
-                messageId = messageId,
-                type = "text",
-                text = previous?.text.orEmpty() + delta,
-            )
-        val message = storeAssistantPart(turn, sessionId, messageId, part)
+        val previous = turn.messages[messageId]
+        val parts = previous?.parts.orEmpty().toMutableList()
+        val index = parts.indexOfFirst { it.id == partId }
+        val part = OpenCodePart(
+            id = partId, sessionId = sessionId, messageId = messageId, type = "text",
+            text = parts.getOrNull(index)?.text.orEmpty() + delta,
+        )
+        if (index < 0) parts.add(part) else parts[index] = part
+        val message = OpenCodeMessage(
+            info = previous?.info ?: OpenCodeMessageInfo(
+                id = messageId, sessionId = sessionId, role = "assistant", time = now(), agent = "codex",
+            ),
+            parts = parts,
+        )
+        turn.messages[messageId] = message
         return Parsed(
             events = listOf(OpenCodeEvent.MessagePartDelta(sessionId, messageId, partId, "text", delta, snapshot = part.text)),
             messages = listOf(message),
@@ -255,16 +293,6 @@ class CodexItemParser {
         val turn = turn(turnId)
         val messageId = turn.messageId(item.string("id") ?: return Parsed())
         val part = itemToPart(sessionId, messageId, item) ?: return Parsed()
-        val message = storeAssistantPart(turn, sessionId, messageId, part)
-        return Parsed(events = listOf(OpenCodeEvent.MessagePartUpdated(part)), messages = listOf(message))
-    }
-
-    private fun storeAssistantPart(
-        turn: Turn,
-        sessionId: String,
-        messageId: String,
-        part: OpenCodePart,
-    ): OpenCodeMessage {
         val existing = turn.messages[messageId]
         val mergedParts =
             if (existing != null) {
@@ -288,7 +316,7 @@ class CodexItemParser {
                 parts = mergedParts,
             )
         turn.messages[messageId] = message
-        return message
+        return Parsed(events = listOf(OpenCodeEvent.MessagePartUpdated(part)), messages = listOf(message))
     }
 
     /**
