@@ -120,7 +120,6 @@ import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
-import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.ContentScale
@@ -359,8 +358,18 @@ fun ChatHomeScreen(
     }
     val input = inputValue.text
     val listState = rememberLazyListState()
-    val selectionReset = remember { ChatSelectionReset() }
     val textToolbar = LocalTextToolbar.current
+    val selectionReset =
+        remember(textToolbar) {
+            ChatSelectionReset {
+                // Keep the editor and IME alive. Paste can be visible even with no selection.
+                val selection = inputValue.selection
+                if (!selection.collapsed) {
+                    inputValue = inputValue.copy(selection = TextRange(selection.max))
+                }
+                if (textToolbar.status == TextToolbarStatus.Shown) textToolbar.hide()
+            }
+        }
     var showModelPicker by remember { mutableStateOf(false) }
     var showRateLimitSheet by remember { mutableStateOf(false) }
     val errorKind = classifyChatError(state.error)
@@ -647,19 +656,7 @@ fun ChatHomeScreen(
                     scrollAnchor = ChatScrollAnchor()
                 }
             }
-            Box(
-                modifier =
-                    Modifier
-                        .weight(1f)
-                        .pointerInput(textToolbar) {
-                            // Dismiss Paste before a message handles the touch. Keep the input
-                            // focused and leave the gesture available for scrolling or selection.
-                            awaitEachGesture {
-                                awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                                if (textToolbar.status == TextToolbarStatus.Shown) textToolbar.hide()
-                            }
-                        },
-            ) {
+            Box(modifier = Modifier.weight(1f).fillMaxWidth().clearChatSelectionOnTap(selectionReset)) {
                 when {
                     state.isLoadingHistory -> LoadingState()
                     runtimeNotReady ->
@@ -681,7 +678,7 @@ fun ChatHomeScreen(
                         CompositionLocalProvider(LocalChatSelectionReset provides selectionReset) {
                             LazyColumn(
                                 state = listState,
-                                modifier = Modifier.fillMaxSize().clearChatSelectionOnTap(selectionReset),
+                                modifier = Modifier.fillMaxSize(),
                                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
                                 verticalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
