@@ -1371,13 +1371,20 @@ class ChatViewModel(
     // The cumulative ledger is independent of context occupancy and can change after idle.
     private fun trackCodexUsage(target: CodexTarget) {
         viewModelScope.launch {
-            uiState.map { it.sessionId }.distinctUntilChanged().collectLatest { id ->
-                if (id == null) return@collectLatest
-                target.observeUsage(id).collect { rows ->
-                    val usage = summarizeTokenUsage(rows.map { it.tokens })
-                    _uiState.update { if (it.sessionId == id) it.copy(sessionUsage = usage) else it }
+            // StateFlow can conflate A -> B -> A. Opening B cleared the usage even if we
+            // never observed B, so reopening A must trigger a new read.
+            uiState
+                .map { it.sessionId to it.chatGeneration }
+                .distinctUntilChanged()
+                .collectLatest { (id, generation) ->
+                    if (id == null) return@collectLatest
+                    target.observeUsage(id).collect { rows ->
+                        val usage = summarizeTokenUsage(rows.map { it.tokens })
+                        _uiState.update {
+                            if (it.sessionId == id && it.chatGeneration == generation) it.copy(sessionUsage = usage) else it
+                        }
+                    }
                 }
-            }
         }
     }
 
