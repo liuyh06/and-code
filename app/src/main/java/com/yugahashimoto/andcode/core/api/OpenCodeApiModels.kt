@@ -43,6 +43,7 @@ data class OpenCodeSession(
     val time: OpenCodeTime = OpenCodeTime(),
     val tokens: OpenCodeSessionTokens? = null,
     val share: OpenCodeSessionShare? = null,
+    @kotlinx.serialization.Transient val codexFork: Boolean = false,
 )
 
 @Serializable
