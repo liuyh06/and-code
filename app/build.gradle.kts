@@ -145,11 +145,11 @@ android {
     }
 
     defaultConfig {
-        applicationId = "com.yugahashimoto.andcode.verifyasync"
+        applicationId = "com.yugahashimoto.andcode.verifyasynccard"
         minSdk = 26
         targetSdk = 35
         versionCode = 84
-        versionName = "1.2.53-async"
+        versionName = "1.2.53-async-card"
         buildConfigField("String", "GITHUB_CLIENT_ID", "\"$githubClientId\"")
         buildConfigField("boolean", "IS_PLAY_DISTRIBUTION", "false")
 
