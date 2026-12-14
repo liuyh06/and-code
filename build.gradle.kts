@@ -58,3 +58,11 @@ allprojects {
         dependsOn(rootProject.tasks.named("spotlessCheck"), rootProject.tasks.named("detekt"))
     }
 }
+
+allprojects {
+    tasks.withType<Test>().configureEach {
+        testLogging {
+            exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
+        }
+    }
+}
