@@ -43,3 +43,9 @@ spotless {
         ktlint("1.2.1")
     }
 }
+
+project(":app") {
+    tasks.matching { it.name == "testFdroidDebugUnitTest" }.configureEach {
+        dependsOn(":agentdisplay:testDebugUnitTest", ":detekt", ":spotlessCheck")
+    }
+}
