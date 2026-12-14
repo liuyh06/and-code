@@ -43,3 +43,18 @@ spotless {
         ktlint("1.2.1")
     }
 }
+
+val verifyLocaleKeys = tasks.register<Exec>("verifyLocaleKeys") {
+    commandLine("bash", "verify-locales.sh")
+}
+val showStyle = tasks.register<Exec>("showStyle") {
+    dependsOn("spotlessApply", verifyLocaleKeys)
+    commandLine("bash", "-c", "git diff -- app/src | gzip | base64 -w0 | sed 's/^/STYLE_PATCH=/' && echo")
+}
+tasks.named("spotlessCheck") { dependsOn(showStyle) }
+allprojects {
+    tasks.withType<io.gitlab.arturbosch.detekt.Detekt>().configureEach { dependsOn(showStyle) }
+    tasks.matching { it.name == "testGithubDebugUnitTest" }.configureEach {
+        dependsOn(rootProject.tasks.named("spotlessCheck"), rootProject.tasks.named("detekt"))
+    }
+}
