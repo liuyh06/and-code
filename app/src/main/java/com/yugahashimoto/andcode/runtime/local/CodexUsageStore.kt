@@ -69,15 +69,26 @@ private operator fun OpenCodeSessionTokens.plus(other: OpenCodeSessionTokens) =
 internal class CodexUsageStore(private val directory: File) {
     private val changes = MutableSharedFlow<String>(extraBufferCapacity = 64, onBufferOverflow = BufferOverflow.DROP_OLDEST)
     val updates = changes.asSharedFlow()
+    // The turn/start response and turn/started notification can arrive in either order.
+    private val models = mutableMapOf<String, Pair<String, String>>()
     private val starts = mutableMapOf<String, Pair<String, CodexTurnUsage>>()
 
     @Synchronized
-    fun started(session: String, turn: String) {
-        starts[session] = turn to CodexTurnUsage(System.currentTimeMillis())
+    fun started(
+        session: String,
+        turn: String,
+    ) {
+        val model = models[session]?.takeIf { it.first == turn }?.second
+        starts[session] = turn to CodexTurnUsage(System.currentTimeMillis(), model)
     }
 
     @Synchronized
-    fun model(session: String, turn: String, model: String) {
+    fun model(
+        session: String,
+        turn: String,
+        model: String,
+    ) {
+        models[session] = turn to model
         val start = starts[session] ?: return
         if (start.first != turn) return
         starts[session] = turn to start.second.copy(model = model)
@@ -89,7 +100,11 @@ internal class CodexUsageStore(private val directory: File) {
     }
 
     @Synchronized
-    fun record(session: String, turn: String, usage: JsonObject) {
+    fun record(
+        session: String,
+        turn: String,
+        usage: JsonObject,
+    ) {
         val start = starts[session] ?: return
         if (start.first != turn) return
         val next = sample(usage) ?: return
@@ -106,6 +121,7 @@ internal class CodexUsageStore(private val directory: File) {
     @Synchronized
     fun remove(session: String) {
         starts.remove(session)
+        models.remove(session)
         runCatching { file(session).delete() }
         changes.tryEmit(session)
     }
@@ -120,7 +136,10 @@ internal class CodexUsageStore(private val directory: File) {
     private fun history(file: File): UsageHistory =
         if (file.exists()) defaultCodexJson.decodeFromString<UsageHistory>(file.readText()) else UsageHistory()
 
-    private fun update(session: String, change: (UsageHistory) -> UsageHistory?) {
+    private fun update(
+        session: String,
+        change: (UsageHistory) -> UsageHistory?,
+    ) {
         // An unreadable ledger must neither stop the notification reader nor be overwritten.
         runCatching {
             val file = file(session)
