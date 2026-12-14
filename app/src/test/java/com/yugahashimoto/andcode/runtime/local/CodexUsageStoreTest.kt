@@ -18,6 +18,21 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
 class CodexUsageStoreTest {
+    @Test
+    fun `implicit turns follow the loaded thread model and accepted overrides`() {
+        val loaded = CodexLoadedThreads()
+        val selected = "explicit"
+        val result = defaultCodexJson.parseToJsonElement("""{"model":"configured"}""").jsonObject
+        loaded.markLoaded("s", result)
+        assertEquals("configured", loaded.acceptedModel("s", null))
+        assertEquals(selected, loaded.acceptedModel("s", selected))
+        assertEquals(selected, loaded.acceptedModel("s", null))
+        assertNull(loaded.acceptedModel("unknown", null))
+        val resumed = CodexLoadedThreads()
+        resumed.markLoaded("s", result)
+        assertEquals("configured", resumed.acceptedModel("s", null))
+    }
+
     @get:Rule
     val folder = TemporaryFolder()
 
@@ -109,6 +124,7 @@ class CodexUsageStoreTest {
         ledger.writeText("invalid")
         store.record("s", "a", sample(7200))
         assertEquals("invalid", ledger.readText())
+        assertNull(store.readOrNull("s"))
     }
 
     @Test
@@ -117,7 +133,7 @@ class CodexUsageStoreTest {
         store.started("s", "a")
         store.record("s", "a", JsonObject(emptyMap()))
         store.record("s", "a", sample(-1))
-        store.record("s", "other", sample(2400))
+        store.record("s", "wrong-turn", sample(2400))
         assertTrue(store.read("s").isEmpty())
         store.record("s", "a", sample(1200))
         assertEquals(1, store.read("s").size)
