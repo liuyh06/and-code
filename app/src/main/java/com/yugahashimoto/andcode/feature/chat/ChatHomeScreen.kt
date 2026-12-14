@@ -915,8 +915,9 @@ fun ChatHomeScreen(
                         },
                     )
                 }
+                val hasContent = quote != null || input.isNotBlank() || state.attachments.isNotEmpty()
                 ChatComposer(
-                    hasQuote = quote != null,
+                    hasContent = hasContent,
                     inputValue = inputValue,
                     onInputValueChange = {
                         inputValue = it
@@ -924,7 +925,7 @@ fun ChatHomeScreen(
                     },
                     isRunning = state.isRunning,
                     onSend = { mode ->
-                        if (quote != null || input.isNotBlank() || state.attachments.isNotEmpty()) {
+                        if (hasContent) {
                             val outgoing = quotedPrompt(quote, input)
                             haptics.perform(HapticEvent.CONFIRM)
                             if (mode == null || onSendWithBehavior == null) {
@@ -2185,7 +2186,7 @@ internal fun runDuration(seconds: Long): String =
 
 @Composable
 private fun ChatComposer(
-    hasQuote: Boolean,
+    hasContent: Boolean,
     inputValue: TextFieldValue,
     onInputValueChange: (TextFieldValue) -> Unit,
     isRunning: Boolean,
@@ -2585,7 +2586,7 @@ private fun ChatComposer(
                     }
                     ComposerAction(
                         isRunning = isRunning,
-                        hasContent = hasQuote || input.isNotBlank() || attachments.isNotEmpty(),
+                        hasContent = hasContent,
                         supportsSteering = supportsSteering,
                         forcesQueue = forcesQueue,
                         onSend = onSend,
