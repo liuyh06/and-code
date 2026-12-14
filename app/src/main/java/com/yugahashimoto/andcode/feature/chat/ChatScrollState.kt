@@ -89,6 +89,7 @@ internal data class ChatScrollAnchor(
         viewportHeightPx: Int,
         totalItemsCount: Int,
         isAtBottom: Boolean,
+        isRunning: Boolean = false,
     ): ChatScrollDecision {
         val viewportShrank = lastViewportHeightPx > 0 && viewportHeightPx in 1 until lastViewportHeightPx
         val itemsGrew = totalItemsCount > lastTotalItemsCount
@@ -103,7 +104,7 @@ internal data class ChatScrollAnchor(
         return ChatScrollDecision(
             anchor = updated,
             shouldScroll = shouldScroll,
-            animate = !viewportShrank,
+            animate = !viewportShrank && itemsGrew && !isRunning,
         )
     }
 }

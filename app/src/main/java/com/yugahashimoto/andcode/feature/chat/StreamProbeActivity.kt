@@ -3,6 +3,10 @@ package com.yugahashimoto.andcode.feature.chat
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.*
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.padding
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import com.yugahashimoto.andcode.ui.theme.AndCodeTheme
 import kotlinx.coroutines.delay
 
@@ -13,25 +17,32 @@ class StreamProbeActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         probeMode = intent.getIntExtra("mode", 0)
         val interval = intent.getIntExtra("interval", 75).toLong()
-        val story = (1..100).joinToString("\n") { "第${it}段，风从海面吹来，小船穿过晨雾，岸边的灯塔渐渐亮了起来。" }.take(2000)
+        val story = (1..250).joinToString("\n") { "第${it}段，风从海面吹来，小船穿过晨雾，岸边的灯塔渐渐亮了起来。" }.take(if (probeMode == 3) 4000 else 2000)
         val prompt = ChatMessage("u", true, listOf(ChatPart.Text("q", "写一篇长文")))
         val reply = ChatMessage("a", false, isStreaming = true)
         setContent {
-            var length by remember { mutableStateOf(10) }
+            var length by remember { mutableStateOf(if (probeMode == 4) 0 else 10) }
+            var complete by remember { mutableStateOf(false) }
             LaunchedEffect(Unit) {
                 delay(1500)
                 android.util.Log.i("StreamProbe", "start mode=$probeMode interval=$interval")
                 while (length < story.length) {
                     delay(interval)
-                    length += 10
+                    length += if (probeMode == 4) 100 else 10
+                    if (length % 250 == 0) android.util.Log.i("StreamProbe", "progress $length")
                 }
-                delay(1500)
+                android.util.Log.i("StreamProbe", "stream stopped")
+                delay(1000)
+                complete = true
+                android.util.Log.i("StreamProbe", "final reflow")
+                delay(1800)
                 android.util.Log.i("StreamProbe", "end mode=$probeMode")
             }
             AndCodeTheme {
+                Box(Modifier.padding(bottom = if (probeMode == 5 && length in 900..1500) 240.dp else 0.dp)) {
                 ChatHomeScreen(
-                    state = ChatUiState(backendName = "Probe", sessionId = "probe", isConnected = true, isRunning = true,
-                        messages = listOf(prompt, reply.copy(parts = listOf(ChatPart.Text("t", story.take(length)))))),
+                    state = ChatUiState(backendName = "Probe", sessionId = "probe", isConnected = true, isRunning = !complete,
+                        messages = listOf(prompt, reply.copy(isStreaming = !complete, parts = listOf(ChatPart.Text("t", story.take(length) + if (complete) "\n\n## 完成\n\n**最后一行**" else ""))))),
             providers = emptyList(),
             agents = emptyList(),
             selectedProviderId = null,
@@ -55,6 +66,7 @@ class StreamProbeActivity : ComponentActivity() {
             onOpenDrawer = {},
 
                 )
+                }
             }
         }
     }

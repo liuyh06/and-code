@@ -104,6 +104,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -377,6 +379,7 @@ fun ChatHomeScreen(
     val runtimeNotReady = errorKind == ChatErrorKind.RUNTIME_NOT_READY && state.messages.isEmpty()
     val isAtBottom = remember { mutableStateOf(true) }
     var scrollAnchor by remember { mutableStateOf(ChatScrollAnchor()) }
+    val runningNow by rememberUpdatedState(state.isRunning)
     var programmaticScroll by remember { mutableStateOf(false) }
     LaunchedEffect(state.sessionId) { scrollAnchor = ChatScrollAnchor() }
     var showActionSheet by remember { mutableStateOf<MessageActionTarget?>(null) }
@@ -459,7 +462,7 @@ fun ChatHomeScreen(
     LaunchedEffect(listState) {
         while (true) {
             val v = listState.layoutInfo.toChatListViewport()
-            android.util.Log.i("StreamProbe", "sample bottom=${v.isAtBottom()} gap=${v.bottomOverflowPx()} last=${v.lastVisibleItemIndex} count=${v.totalItemsCount} height=${v.contentBottomPx} pinned=${scrollAnchor.stickToBottom} auto=$programmaticScroll")
+            android.util.Log.i("StreamProbe", "sample first=${listState.firstVisibleItemIndex} offset=${listState.firstVisibleItemScrollOffset} running=$runningNow bottom=${v.isAtBottom()} gap=${v.bottomOverflowPx()} last=${v.lastVisibleItemIndex} count=${v.totalItemsCount} height=${v.contentBottomPx} pinned=${scrollAnchor.stickToBottom} auto=$programmaticScroll")
             kotlinx.coroutines.delay(250)
         }
     }
@@ -467,27 +470,30 @@ fun ChatHomeScreen(
         snapshotFlow {
             val info = listState.layoutInfo
             val viewport = info.toChatListViewport()
+            Triple(viewport, info.visibleItemsInfo.lastOrNull()?.size, listState.isScrollInProgress) to
+                (programmaticScroll to runningNow)
+        }.collect { (layout, flags) ->
+            val (viewport, _, scrolling) = layout
+            val (jumping, running) = flags
+            if (jumping) return@collect
             val atBottom = viewport.isAtBottom()
-            val userScrolling = listState.isScrollInProgress && !programmaticScroll
-            Triple(atBottom, userScrolling, info.viewportSize.height to info.totalItemsCount) to
-                (if (probeMode == 1) viewport.bottomOverflowPx() else 0)
-        }.collect { sample ->
-            val (atBottom, userScrolling, layoutMetrics) = sample.first
-            android.util.Log.i("StreamProbe", "emit=$sample")
+            val userScrolling = scrolling
             isAtBottom.value = atBottom
-            val (viewportHeightPx, totalItemsCount) = layoutMetrics
+            val viewportHeightPx = listState.layoutInfo.viewportSize.height
+            val totalItemsCount = viewport.totalItemsCount
             val afterScroll = scrollAnchor.onUserScrollChanged(isUserScrolling = userScrolling, isAtBottom = atBottom)
             val decision =
                 afterScroll.onLayoutChanged(
                     viewportHeightPx = viewportHeightPx,
                     totalItemsCount = totalItemsCount,
                     isAtBottom = atBottom,
+                    isRunning = running,
                 )
             scrollAnchor = decision.anchor
             if (decision.shouldScroll && !userScrolling) {
                 programmaticScroll = true
                 try {
-                    listState.scrollToBottomOfList(animate = decision.animate && probeMode != 2)
+                    listState.scrollToBottomOfList(animate = decision.animate)
                     android.util.Log.i("StreamProbe", "returned gap=${listState.layoutInfo.toChatListViewport().bottomOverflowPx()}")
                 } catch (_: CancellationException) {
                     // User touch/drag interrupts animateScroll via MutatorMutex (a
@@ -819,13 +825,19 @@ fun ChatHomeScreen(
                             coroutineScope.launch {
                                 programmaticScroll = true
                                 try {
+                                    android.util.Log.i("StreamProbe", "jump start")
                                     listState.scrollToBottomOfList(animate = true)
+                                    listState.scrollToBottomOfList(animate = false)
+                                    android.util.Log.i("StreamProbe", "jump done")
                                 } finally {
                                     programmaticScroll = false
                                 }
                             }
                         },
-                        modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp),
+                        modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp).onGloballyPositioned {
+                            val p = it.positionInWindow()
+                            android.util.Log.i("StreamProbe", "button ${p.x.toInt() + it.size.width / 2} ${p.y.toInt() + it.size.height / 2}")
+                        },
                     ) {
                         Icon(Icons.Default.ArrowDownward, contentDescription = stringResource(R.string.cd_scroll_to_bottom))
                     }
