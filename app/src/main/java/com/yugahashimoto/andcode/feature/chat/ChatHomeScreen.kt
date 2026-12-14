@@ -107,10 +107,12 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
@@ -121,6 +123,7 @@ import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.ContentScale
@@ -128,6 +131,7 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalTextToolbar
+import androidx.compose.ui.platform.TextToolbar
 import androidx.compose.ui.platform.TextToolbarStatus
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
@@ -359,25 +363,19 @@ fun ChatHomeScreen(
     }
     val input = inputValue.text
     val listState = rememberLazyListState()
+    val composerReset = remember { ComposerSelectionReset() }
     val textToolbar = LocalTextToolbar.current
     val selectionReset =
-        remember {
+        remember(textToolbar) {
             ChatSelectionReset {
-                // Keep the editor and IME alive. Paste can be visible even with no selection.
                 val selection = inputValue.selection
-                if (!selection.collapsed) {
+                if (inputValue.composition == null &&
+                    composerReset.resetIfActive(!selection.collapsed || textToolbar.status == TextToolbarStatus.Shown)
+                ) {
                     inputValue = inputValue.copy(selection = TextRange(selection.max))
                 }
             }
         }
-    LaunchedEffect(selectionReset.generation) {
-        if (selectionReset.generation == 0) return@LaunchedEffect
-        // BasicTextField can show Paste again when it lays out the collapsed selection.
-        // Close the toolbar after that layout, including for an already empty field.
-        withFrameNanos {
-            if (textToolbar.status == TextToolbarStatus.Shown) textToolbar.hide()
-        }
-    }
     var showModelPicker by remember { mutableStateOf(false) }
     var showRateLimitSheet by remember { mutableStateOf(false) }
     val errorKind = classifyChatError(state.error)
@@ -875,6 +873,7 @@ fun ChatHomeScreen(
             } else if (!runtimeNotReady) {
                 ChatComposer(
                     inputValue = inputValue,
+                    composerReset = composerReset,
                     onInputValueChange = {
                         inputValue = it
                         showSlashCommands = it.text.startsWith("/")
@@ -1931,9 +1930,39 @@ private fun ChatRetryCard(retry: RunRetry) {
     }
 }
 
+// Recreate only the editor. The draft and cursor live outside the keyed subtree.
+@Composable
+private fun ComposerField(
+    reset: ComposerSelectionReset,
+    toolbar: TextToolbar,
+    content: @Composable (Modifier) -> Unit,
+) {
+    val initialGeneration = remember { reset.generation }
+    CompositionLocalProvider(LocalTextToolbar provides toolbar) {
+        key(reset.generation) {
+            val requester = remember { FocusRequester() }
+            content(
+                Modifier
+                    .focusRequester(requester)
+                    .onFocusChanged { reset.focused = it.isFocused }
+                    .pointerInput(reset) {
+                        awaitEachGesture {
+                            awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                            reset.touched = true
+                        }
+                    },
+            )
+            if (reset.generation != initialGeneration) {
+                LaunchedEffect(requester) { requester.requestFocus() }
+            }
+        }
+    }
+}
+
 @Composable
 private fun ChatComposer(
     inputValue: TextFieldValue,
+    composerReset: ComposerSelectionReset,
     onInputValueChange: (TextFieldValue) -> Unit,
     isRunning: Boolean,
     onSend: (SendBehavior?) -> Unit,
@@ -2171,12 +2200,15 @@ private fun ChatComposer(
                     }
                     // A copied screenshot is an image, which the field itself cannot paste: the
                     // toolbar and the paste shortcut attach it instead (issue #401).
-                    CompositionLocalProvider(LocalTextToolbar provides imagePasteToolbar) {
+                    ComposerField(composerReset, imagePasteToolbar) { fieldModifier ->
                         BasicTextField(
                             value = inputValue,
-                            onValueChange = onInputValueChange,
+                            onValueChange = {
+                                if (it.text != inputValue.text) composerReset.touched = false
+                                onInputValueChange(it)
+                            },
                             modifier =
-                                Modifier
+                                fieldModifier
                                     .fillMaxWidth()
                                     .testTag("chat-message-input")
                                     .onPreviewKeyEvent { event ->

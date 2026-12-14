@@ -29,6 +29,21 @@ internal class ChatSelectionReset(
     }
 }
 
+// A cursor handle can be visible without a range or toolbar after a tap on the field.
+internal class ComposerSelectionReset {
+    var focused = false
+    var touched = false
+    var generation by mutableIntStateOf(0)
+        private set
+
+    fun resetIfActive(hasSelectionOrMenu: Boolean): Boolean {
+        if (!focused || (!touched && !hasSelectionOrMenu)) return false
+        touched = false
+        generation++
+        return true
+    }
+}
+
 internal val LocalChatSelectionReset = staticCompositionLocalOf<ChatSelectionReset?> { null }
 
 /**
