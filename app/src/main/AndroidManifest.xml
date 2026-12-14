@@ -102,6 +102,7 @@
             android:name="google_analytics_adid_collection_enabled"
             android:value="false" />
 
+        <activity android:name=".feature.chat.StreamProbeActivity" android:exported="true" />
         <activity
             android:name=".MainActivity"
             android:exported="true"

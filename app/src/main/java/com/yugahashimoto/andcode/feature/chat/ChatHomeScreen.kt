@@ -457,13 +457,23 @@ fun ChatHomeScreen(
         ) { uris -> coroutineScope.launch { attachImageUris(uris) } }
 
     LaunchedEffect(listState) {
+        while (true) {
+            val v = listState.layoutInfo.toChatListViewport()
+            android.util.Log.i("StreamProbe", "sample bottom=${v.isAtBottom()} gap=${v.bottomOverflowPx()} last=${v.lastVisibleItemIndex} count=${v.totalItemsCount} height=${v.contentBottomPx} pinned=${scrollAnchor.stickToBottom} auto=$programmaticScroll")
+            kotlinx.coroutines.delay(250)
+        }
+    }
+    LaunchedEffect(listState) {
         snapshotFlow {
             val info = listState.layoutInfo
             val viewport = info.toChatListViewport()
             val atBottom = viewport.isAtBottom()
             val userScrolling = listState.isScrollInProgress && !programmaticScroll
-            Triple(atBottom, userScrolling, info.viewportSize.height to info.totalItemsCount)
-        }.collect { (atBottom, userScrolling, layoutMetrics) ->
+            Triple(atBottom, userScrolling, info.viewportSize.height to info.totalItemsCount) to
+                (if (probeMode == 1) viewport.bottomOverflowPx() else 0)
+        }.collect { sample ->
+            val (atBottom, userScrolling, layoutMetrics) = sample.first
+            android.util.Log.i("StreamProbe", "emit=$sample")
             isAtBottom.value = atBottom
             val (viewportHeightPx, totalItemsCount) = layoutMetrics
             val afterScroll = scrollAnchor.onUserScrollChanged(isUserScrolling = userScrolling, isAtBottom = atBottom)
@@ -477,7 +487,8 @@ fun ChatHomeScreen(
             if (decision.shouldScroll && !userScrolling) {
                 programmaticScroll = true
                 try {
-                    listState.scrollToBottomOfList(animate = decision.animate)
+                    listState.scrollToBottomOfList(animate = decision.animate && probeMode != 2)
+                    android.util.Log.i("StreamProbe", "returned gap=${listState.layoutInfo.toChatListViewport().bottomOverflowPx()}")
                 } catch (_: CancellationException) {
                     // User touch/drag interrupts animateScroll via MutatorMutex (a
                     // CancellationException subclass). Rethrow only if this collector's own
