@@ -7,7 +7,11 @@ import com.yugahashimoto.andcode.feature.usage.UsageRange
 import com.yugahashimoto.andcode.feature.usage.UsageReport
 import com.yugahashimoto.andcode.runtime.LocalAgent
 import kotlinx.coroutines.flow.last
+import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.flow.take
+import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
@@ -18,6 +22,21 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
 class CodexUsageStoreTest {
+    @Test
+    fun `implicit turns follow the loaded thread model and accepted overrides`() {
+        val loaded = CodexLoadedThreads()
+        val selected = "explicit"
+        val result = defaultCodexJson.parseToJsonElement("""{"model":"configured"}""").jsonObject
+        loaded.markLoaded("s", result)
+        assertEquals("configured", loaded.acceptedModel("s", null))
+        assertEquals(selected, loaded.acceptedModel("s", selected))
+        assertEquals(selected, loaded.acceptedModel("s", null))
+        assertNull(loaded.acceptedModel("unknown", null))
+        val resumed = CodexLoadedThreads()
+        resumed.markLoaded("s", result)
+        assertEquals("configured", resumed.acceptedModel("s", null))
+    }
+
     @get:Rule
     val folder = TemporaryFolder()
 
@@ -26,6 +45,26 @@ class CodexUsageStoreTest {
             """{"total":{"totalTokens":$total},"last":{"inputTokens":1000,"cachedInputTokens":600,
             "outputTokens":200,"reasoningOutputTokens":50,"totalTokens":1200}}""",
         ).jsonObject
+
+    @Test
+    fun `the session observer reads existing counts and follows only that session`() =
+        runBlocking {
+            val runtime = CodexRuntime(folder.root, { error("Unexpected runtime access") })
+            val store = runtime.usage
+            store.started("s", "a")
+            store.record("s", "a", sample(1200))
+            val observed =
+                withTimeout(5000) {
+                    CodexTarget(runtime).observeUsage("s")
+                        .onEach {
+                            store.started("other", "a")
+                            store.record("other", "a", sample(1200))
+                            store.record("s", "a", sample(2400))
+                        }.take(2)
+                        .toList()
+                }
+            assertEquals(listOf(400L, 800L), observed.map { it.single().tokens.input })
+        }
 
     @Test
     fun `live usage survives reopening without importing earlier costs or fetching history`() =
@@ -109,6 +148,7 @@ class CodexUsageStoreTest {
         ledger.writeText("invalid")
         store.record("s", "a", sample(7200))
         assertEquals("invalid", ledger.readText())
+        assertNull(store.readOrNull("s"))
     }
 
     @Test
@@ -117,7 +157,7 @@ class CodexUsageStoreTest {
         store.started("s", "a")
         store.record("s", "a", JsonObject(emptyMap()))
         store.record("s", "a", sample(-1))
-        store.record("s", "other", sample(2400))
+        store.record("s", "wrong-turn", sample(2400))
         assertTrue(store.read("s").isEmpty())
         store.record("s", "a", sample(1200))
         assertEquals(1, store.read("s").size)

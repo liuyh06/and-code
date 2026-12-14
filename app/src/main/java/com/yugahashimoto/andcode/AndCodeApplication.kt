@@ -241,6 +241,9 @@ class AndCodeApplication : Application() {
     lateinit var antigravityTarget: AntigravityTarget
         private set
 
+    internal lateinit var summaries: com.yugahashimoto.andcode.runtime.local.CodexSummaryStore
+        private set
+
     lateinit var codexRuntime: CodexRuntime
         private set
 
@@ -431,6 +434,10 @@ class AndCodeApplication : Application() {
                 messages = codexMessages,
                 githubToken = { settings.githubToken },
             )
+        summaries = com.yugahashimoto.andcode.runtime.local.CodexSummaryStore(
+            getSharedPreferences("codex-chat-summaries", MODE_PRIVATE), codexRuntime, applicationScope,
+        )
+        codexRuntime.summaries = summaries
         codexTarget = CodexTarget(codexRuntime, codexMessages)
         // Codex is a child of this process, so it is cut off from the network the moment the app has
         // nothing in the foreground on some devices: hold the app there while Codex is signing in or
@@ -664,6 +671,11 @@ class AndCodeApplication : Application() {
                 agentCache = AgentCatalogCache(catalogCacheDir, catalogCacheJson),
                 messages = AndroidRuntimeCatalogMessages(this),
             )
+        applicationScope.launch {
+            catalogRepository.allSessions.collect { sessions ->
+                sessions.filter { it.runtimeId == codexTarget.id }.forEach { summaries.preview(it.session.id) }
+            }
+        }
         // Publish a newly fetched Claude Code model list as soon as the background exchange
         // finishes, so an already-open picker updates without waiting for the next tap. An empty
         // list matters too: signing out clears the cache, and the refreshed picker drops the old

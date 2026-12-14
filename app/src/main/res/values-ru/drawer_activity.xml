@@ -1,0 +1,13 @@
+<resources>
+    <string name="drawer_activity">Активность</string>
+    <string name="drawer_activity_options">Настройки активности</string>
+    <string name="drawer_priority">Приоритетные</string>
+    <string name="drawer_today">Сегодня</string>
+    <string name="drawer_yesterday">Вчера</string>
+    <string name="drawer_earlier">Ранее</string>
+    <string name="drawer_wait_approval">Ожидает разрешения</string>
+    <string name="drawer_wait_answer">Ожидает ответа</string>
+    <string name="drawer_run_failed">Ошибка выполнения</string>
+    <string name="drawer_clear_read">Скрыть прочитанные чаты из недавних</string>
+    <string name="drawer_restore">Восстановить настройки</string>
+</resources>
