@@ -127,7 +127,7 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalTextToolbar
-import androidx.compose.ui.platform.TextToolbarStatus
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -358,15 +358,13 @@ fun ChatHomeScreen(
     }
     val input = inputValue.text
     val listState = rememberLazyListState()
-    val composerReset = remember { ComposerSelectionReset() }
-    val textToolbar = LocalTextToolbar.current
+    val view = LocalView.current
     val selectionReset =
-        remember(textToolbar) {
+        remember(view) {
             ChatSelectionReset {
+                view.dismissComposerSelection()
                 val selection = inputValue.selection
-                if (inputValue.composition == null &&
-                    composerReset.resetIfActive(!selection.collapsed || textToolbar.status == TextToolbarStatus.Shown)
-                ) {
+                if (!selection.collapsed) {
                     inputValue = inputValue.copy(selection = TextRange(selection.max))
                 }
             }
@@ -868,7 +866,6 @@ fun ChatHomeScreen(
             } else if (!runtimeNotReady) {
                 ChatComposer(
                     inputValue = inputValue,
-                    composerReset = composerReset,
                     onInputValueChange = {
                         inputValue = it
                         showSlashCommands = it.text.startsWith("/")
@@ -1928,7 +1925,6 @@ private fun ChatRetryCard(retry: RunRetry) {
 @Composable
 private fun ChatComposer(
     inputValue: TextFieldValue,
-    composerReset: ComposerSelectionReset,
     onInputValueChange: (TextFieldValue) -> Unit,
     isRunning: Boolean,
     onSend: (SendBehavior?) -> Unit,
@@ -2166,17 +2162,14 @@ private fun ChatComposer(
                     }
                     // A copied screenshot is an image, which the field itself cannot paste: the
                     // toolbar and the paste shortcut attach it instead (issue #401).
-                    ComposerField(composerReset, imagePasteToolbar) { fieldModifier ->
+                    CompositionLocalProvider(LocalTextToolbar provides imagePasteToolbar) {
                         BasicTextField(
                             value = inputValue,
-                            onValueChange = {
-                                if (it.text != inputValue.text) composerReset.touched = false
-                                onInputValueChange(it)
-                            },
+                            onValueChange = onInputValueChange,
                             modifier =
-                                fieldModifier
+                                Modifier
                                     .fillMaxWidth()
-                                    .testTag("chat-message-input")
+                                    .testTag(COMPOSER_INPUT_TAG)
                                     .onPreviewKeyEvent { event ->
                                         val pasteImage =
                                             event.type == KeyEventType.KeyDown &&

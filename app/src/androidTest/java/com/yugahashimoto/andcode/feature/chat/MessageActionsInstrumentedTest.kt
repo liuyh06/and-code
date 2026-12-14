@@ -87,6 +87,22 @@ class MessageActionsInstrumentedTest {
     }
 
     @Test
+    fun tappingChatClosesMenuWithCollapsedCursorAndKeepsEditing() {
+        showMessage("Question", isUser = true)
+        val input = composeRule.onNodeWithTag("chat-message-input")
+        input.performTextInput("abc")
+        input.performTouchInput { longClick(center.copy(x = center.x * 1.5f)) }
+        composeRule.waitUntil(5_000) { toolbar.status == TextToolbarStatus.Shown }
+        assertTrue(input.fetchSemanticsNode().config[SemanticsProperties.TextSelectionRange].collapsed)
+
+        composeRule.onNodeWithText("Question", useUnmergedTree = true).performTouchInput { click() }
+
+        composeRule.runOnIdle { assertTrue(toolbar.status == TextToolbarStatus.Hidden) }
+        input.assertIsFocused().performTextInput("d")
+        input.assertTextContains("abcd")
+    }
+
+    @Test
     fun longPressOnUserMessageOpensActions() {
         showMessage("Question", isUser = true)
         assertLongPressOpensActions("Question")

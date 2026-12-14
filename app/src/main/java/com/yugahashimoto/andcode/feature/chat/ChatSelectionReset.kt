@@ -1,26 +1,21 @@
 package com.yugahashimoto.andcode.feature.chat
 
+import android.view.View
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalTextToolbar
-import androidx.compose.ui.platform.TextToolbar
+import androidx.compose.ui.node.RootForTest
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsNode
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 
 /**
  * Bumped whenever the user taps empty chat space: every inline selection container keyed on it is
@@ -37,50 +32,6 @@ internal class ChatSelectionReset(
     fun reset() {
         generation += 1
         clearComposerSelection()
-    }
-}
-
-// A cursor handle can be visible without a range or toolbar after a tap on the field.
-internal class ComposerSelectionReset {
-    var focused = false
-    var touched = false
-    var generation by mutableIntStateOf(0)
-        private set
-
-    fun resetIfActive(hasSelectionOrMenu: Boolean): Boolean {
-        if (!focused || (!touched && !hasSelectionOrMenu)) return false
-        touched = false
-        generation++
-        return true
-    }
-}
-
-// Recreate only the editor. The draft and cursor live outside the keyed subtree.
-@Composable
-internal fun ComposerField(
-    reset: ComposerSelectionReset,
-    toolbar: TextToolbar,
-    content: @Composable (Modifier) -> Unit,
-) {
-    val initialGeneration = remember { reset.generation }
-    CompositionLocalProvider(LocalTextToolbar provides toolbar) {
-        key(reset.generation) {
-            val requester = remember { FocusRequester() }
-            content(
-                Modifier
-                    .focusRequester(requester)
-                    .onFocusChanged { reset.focused = it.isFocused }
-                    .pointerInput(reset) {
-                        awaitEachGesture {
-                            awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                            reset.touched = true
-                        }
-                    },
-            )
-            if (reset.generation != initialGeneration) {
-                LaunchedEffect(requester) { requester.requestFocus() }
-            }
-        }
     }
 }
 
@@ -102,3 +53,28 @@ internal fun Modifier.clearChatSelectionOnTap(reset: ChatSelectionReset): Modifi
             }
         }
     }
+
+internal const val COMPOSER_INPUT_TAG = "chat-message-input"
+
+/**
+ * Use the field's own clear-selection action without detaching its input connection.
+ * Compose 1.7 exposes its semantics owner through RootForTest, also implemented by
+ * AndroidComposeView in production. No accessibility service is needed.
+ */
+internal fun View.dismissComposerSelection() {
+    val root = (this as? RootForTest)?.semanticsOwner?.unmergedRootSemanticsNode ?: return
+    val field = root.findFocusedComposer() ?: return
+    // Android's unset selection (-1, -1) exits selection mode even when the cursor
+    // is already collapsed. CoreTextField returns false for this no-text-change case.
+    field.config.getOrNull(SemanticsActions.SetSelection)?.action?.invoke(-1, -1, true)
+}
+
+private fun SemanticsNode.findFocusedComposer(): SemanticsNode? {
+    if (config.getOrNull(SemanticsProperties.TestTag) == COMPOSER_INPUT_TAG &&
+        config.getOrNull(SemanticsProperties.Focused) == true
+    ) {
+        return this
+    }
+    // The composer follows the transcript. Visit it before walking any message rows.
+    return children.asReversed().firstNotNullOfOrNull { it.findFocusedComposer() }
+}
