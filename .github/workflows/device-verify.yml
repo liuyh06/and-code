@@ -27,10 +27,18 @@ jobs:
           mkdir -p build/generated
           cp -r /tmp/runtime/lib build/generated/runtime-jni
       - run: ./gradlew -Pandcode.fdroidBuild=true -x prepareOpenCodeRuntimeNativeLibs -x prepareOpenCodeRuntimeAssets :app:assembleFdroidDebug
+      - name: Record source and APK checksums
+        run: |
+          cd app/build/outputs/apk/fdroid/debug
+          git rev-parse HEAD > revision.txt
+          sha256sum *.apk > SHA256SUMS
       - uses: actions/upload-artifact@v4
         with:
           name: andcode-device
-          path: app/build/outputs/apk/fdroid/debug/*.apk
+          path: |
+            app/build/outputs/apk/fdroid/debug/*.apk
+            app/build/outputs/apk/fdroid/debug/revision.txt
+            app/build/outputs/apk/fdroid/debug/SHA256SUMS
           retention-days: 1
           if-no-files-found: error
       - run: ./gradlew -Pandcode.fdroidBuild=true -x prepareOpenCodeRuntimeNativeLibs -x prepareOpenCodeRuntimeAssets :app:testFdroidDebugUnitTest --tests '*CodexTurnOrderingTest' --tests '*CodexIdleTest' --tests '*AgentDisplayScreenshotTest' --tests '*LocalRuntimeTargetFileEditingTest' --tests '*TransportResumePlanTest' --tests '*LocalRuntimeManagerTest' --tests '*RuntimeActivityRepositoryTest' --tests '*ChatViewModelTest' --tests '*ChatSelectionResetTest' --tests '*AdbSettingsViewModelTest' --tests '*LocalRuntimeManagementViewModelTest' --tests '*LocalRuntimeDiagnosticsTest' --tests '*AdbConnectionManagerTest' --tests '*AssistantActivityGroupTest' --tests '*CodexHistoryTest' --tests '*CodexItemParserTest'
