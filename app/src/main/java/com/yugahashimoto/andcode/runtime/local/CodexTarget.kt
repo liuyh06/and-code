@@ -172,18 +172,10 @@ class CodexTarget(
         runtime.usage.updates
             .onSubscription { emit(sessionId) }
             .filter { it == sessionId }
-            .map {
-                try {
-                    recordedUsage(sessionId)
-                } catch (error: java.io.IOException) {
-                    emptyList()
-                } catch (error: IllegalArgumentException) {
-                    emptyList()
-                }
-            }
+            .map { recordedUsage(sessionId).orEmpty() }
 
-    internal suspend fun recordedUsage(sessionId: String): List<CodexTurnUsage> =
-        withContext(Dispatchers.IO) { runtime.usage.read(sessionId) }
+    internal suspend fun recordedUsage(sessionId: String): List<CodexTurnUsage>? =
+        withContext(Dispatchers.IO) { runtime.usage.readOrNull(sessionId) }
 
     // listMessages backfills a chat's whole history into the message store, which keeps every chat
     // in memory: reading it for each listed chat is not something a background scan may cause.
