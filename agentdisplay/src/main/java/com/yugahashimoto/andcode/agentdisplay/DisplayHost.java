@@ -23,6 +23,18 @@ import java.util.List;
  */
 final class DisplayHost {
     private static final String DISPLAY_NAME = "andcode-agent-display";
+    // Android 16 experiment. Leave the default path unchanged for normal runs.
+    private static final int TRUSTED = 1 << 10;
+    private static final int OWN_FOCUS = 1 << 14;
+    private static final int STEAL_TOP_FOCUS_DISABLED = 1 << 16;
+
+    private static int focusFlags() {
+        String mode = System.getenv("FOCUS584");
+        if ("isolated".equals(mode)) return TRUSTED | OWN_FOCUS | STEAL_TOP_FOCUS_DISABLED;
+        if ("own".equals(mode)) return TRUSTED | OWN_FOCUS;
+        return 0;
+    }
+
     private static final int MAX_IMAGES = 2;
 
     private final HandlerThread frameThread;
@@ -49,7 +61,7 @@ final class DisplayHost {
             for (boolean destroy : new boolean[] {true, false}) {
                 try {
                     VirtualDisplay display = manager.createVirtualDisplay(
-                            DISPLAY_NAME, width, height, densityDpi, reader.getSurface(), RemovalPolicy.flags(destroy));
+                            DISPLAY_NAME, width, height, densityDpi, reader.getSurface(), RemovalPolicy.flags(destroy) | focusFlags());
                     if (display != null) {
                         log("display created " + (destroy
                                 ? "with DESTROY_CONTENT_ON_REMOVAL"

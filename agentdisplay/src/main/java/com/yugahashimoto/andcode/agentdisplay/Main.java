@@ -24,8 +24,8 @@ import java.nio.charset.StandardCharsets;
  */
 public final class Main {
     static final int VERSION = 1;
-    static final String SOCKET_NAME = "andcode-agent-display";
-    static final String STATE_DIRECTORY = "/data/local/tmp/andcode-agent-display";
+    static final String SOCKET_NAME = "andcode-agent-display-verify584";
+    static final String STATE_DIRECTORY = "/data/local/tmp/andcode-agent-display-verify584";
     private static final int CLIENT_TIMEOUT_MILLIS = 5_000;
 
     private Main() {}
