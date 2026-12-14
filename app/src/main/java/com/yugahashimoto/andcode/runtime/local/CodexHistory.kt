@@ -86,6 +86,7 @@ internal fun codexHistoryMessages(
     if (entries.isEmpty()) return emptyList()
     val parser = CodexItemParser()
     val messagesById = linkedMapOf<String, OpenCodeMessage>()
+    val finalAnswerEnds = mutableMapOf<String, Long>()
 
     // No turn is forgotten along the way: the parser is thrown away with this call, and keeping its
     // turns means items of one turn still merge if another turn's items come between them.
@@ -106,11 +107,11 @@ internal fun codexHistoryMessages(
         for (message in parsed.messages) {
             val previous = messagesById[message.info.id]
             val merged = mergeHistoryTime(previous?.info?.time, message.info.time, startedAtMs, completedAtMs)
-            val mergedTime = if (item.string("phase") == "final_answer" && completedAtMs != null) {
-                merged.copy(completed = completedAtMs)
-            } else {
-                merged
+            // Commands without a known start can still follow the final answer.
+            if (item.string("phase") == "final_answer" && completedAtMs != null) {
+                finalAnswerEnds[message.info.id] = completedAtMs
             }
+            val mergedTime = finalAnswerEnds[message.info.id]?.let { merged.copy(completed = it) } ?: merged
             messagesById[message.info.id] = message.copy(info = message.info.copy(time = mergedTime))
         }
     }
@@ -244,7 +245,7 @@ private fun mergeCachedMessage(
     // Repair older cached replies whose end time was taken from a trailing command.
     val lastText = local.parts.indexOfLast { it.type == "text" && !it.text.isNullOrBlank() }
     val repaired = lastText >= 0 && local.parts.drop(lastText + 1).any { it.tool == "bash" } &&
-        remote.parts.lastOrNull()?.id == local.parts[lastText].id
+        remote.parts.lastOrNull { it.type == "text" }?.id == local.parts[lastText].id
     val time = if (repaired && remote.info.time.completed != null) {
         local.info.time.copy(completed = remote.info.time.completed)
     } else {
