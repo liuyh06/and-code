@@ -294,6 +294,11 @@
     <string name="open_file">Open</string>
 
     <string name="local_runtime_screen_title">Local runtime</string>
+    <string name="runtime_check_pending">Waiting</string>
+    <string name="runtime_check_active">Checking…</string>
+    <string name="runtime_scanning">Scanning…</string>
+    <string name="runtime_loading">Loading…</string>
+    <string name="opencode_service_status">OpenCode service</string>
     <string name="refresh_diagnostics_description">Refresh diagnostics and update info</string>
     <string name="operation_failed_title">Operation failed</string>
     <string name="update_confirm_title">Update to OpenCode %1$s?</string>
@@ -986,6 +991,7 @@
     <string name="side_panel_files_title">Files</string>
     <string name="side_panel_files_desc">File explorer</string>
     <string name="action_copy">Copy</string>
+    <string name="message_actions">Message actions</string>
     <string name="action_copy_markdown">Copy as Markdown</string>
     <string name="action_copied">Copied</string>
     <string name="tool_copy_block">Copy %1$s</string>
@@ -1628,6 +1634,16 @@
     <string name="diagnostics_android">Android</string>
     <string name="diagnostics_share_button">Share Diagnostics</string>
     <string name="diagnostics_share_subject">AndCode diagnostics</string>
+    <string name="run_input">Waiting for you</string>
+    <string name="run_retry">Retrying…</string>
+    <string name="run_quiet">No new output for %1$d s</string>
+    <string name="run_tool">Running %1$s</string>
+    <string name="run_finished">✓ Completed · %1$s</string>
+    <string name="codex_edit_info">Resend in a new branch. Once sent, the original chat will be archived. File changes will remain.</string>
+    <string name="codex_edit_stop">Resending stops the current task. Once sent, the original chat will be archived. File changes will remain.</string>
+    <string name="codex_edit_text_only">Only the edited text will be sent. Original attachments are excluded.</string>
+    <string name="codex_edit_pending">Wait for the message to sync and clear any queued messages or pending attachments.</string>
+    <string name="codex_edit_send">Send in branch</string>
 
     <string name="codex_hooks_title">Codex hooks</string>
     <string name="codex_hooks_review_hint">Run %1$s in this project’s terminal and use %2$s to review hooks or change trust.</string>
@@ -1642,4 +1658,6 @@
     <string name="codex_hooks_untrusted">Untrusted</string>
     <string name="codex_hooks_modified">Modified</string>
     <string name="codex_hooks_managed">Managed</string>
+    <string name="add_to_chat">Add to chat</string>
+    <string name="remove_chat_quote">Remove quote</string>
 </resources>

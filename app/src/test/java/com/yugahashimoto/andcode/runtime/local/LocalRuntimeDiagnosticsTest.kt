@@ -1,6 +1,7 @@
 package com.yugahashimoto.andcode.runtime.local
 
 import com.yugahashimoto.andcode.runtime.LocalRuntimeStatus
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -13,6 +14,66 @@ import java.nio.file.Paths
 class LocalRuntimeDiagnosticsTest {
     @get:Rule
     val temporaryFolder = TemporaryFolder()
+
+    @Test
+    fun `storage progress reports cumulative bytes without publishing every file`() {
+        val dir = temporaryFolder.newFolder("progress")
+        repeat(5) { dir.resolve("file$it").writeBytes(ByteArray(10)) }
+        var clock = 0L
+        val totals = mutableListOf<Long>()
+        val finalBytes =
+            dir.recursiveFileBytes(nowNanos = {
+                clock += 60_000_000L
+                clock
+            }) { totals.add(it) }
+        assertEquals(listOf(20L, 40L), totals)
+        assertEquals(50L, finalBytes)
+    }
+
+    @Test
+    fun `screen streams storage and tools and reuses checks until refresh or install changes`() =
+        runBlocking {
+            val runtime = temporaryFolder.newFolder("screen")
+            val data = runtime.resolve("data").apply { writeBytes(ByteArray(10)) }
+            var fullTools = false
+            var commands = 0
+            var free = 100L
+            val collector =
+                LocalRuntimeDiagnosticsCollector(
+                    runtimeDirectory = runtime,
+                    abi = "arm64-v8a",
+                    statusProvider = { LocalRuntimeStatus.Stopped("1.0", 4097) },
+                    processMetricsProvider = { null },
+                    freeBytesProvider = { free },
+                    fullDevelopmentToolsInstalledProvider = { fullTools },
+                    commandExecutor = {
+                        commands++
+                        LocalRuntimeCommandResult(0, "ok")
+                    },
+                )
+            val updates = mutableListOf<LocalRuntimeDiagnostics>()
+            val first = collector.collectForScreen(false) { updates.add(it) }
+            assertTrue(updates.first().storageScanning)
+            assertTrue(updates.first().tools.isEmpty())
+            assertEquals(100L, updates.first().freeBytes)
+            assertEquals((0..first.tools.size).toList(), updates.map { it.tools.size }.distinct())
+            assertEquals(first, updates.last())
+            assertFalse(first.storageScanning)
+            assertEquals(10L, first.runtimeBytes)
+            assertTrue(first.tools.isNotEmpty())
+            data.writeBytes(ByteArray(20))
+            free = 90L
+            val second = collector.collectForScreen(false) { error("cache miss") }
+            assertEquals(first.tools.size, commands)
+            assertEquals(10L, second.runtimeBytes)
+            assertEquals(90L, second.freeBytes)
+            val refreshed = collector.collectForScreen(true) {}
+            assertEquals(20L, refreshed.runtimeBytes)
+            assertEquals(2 * first.tools.size, commands)
+            fullTools = true
+            val afterInstall = collector.collectForScreen(false) {}
+            assertTrue(afterInstall.tools.size > first.tools.size)
+        }
 
     @Test
     fun `collects storage process logs and required tool checks`() {

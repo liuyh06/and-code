@@ -985,6 +985,7 @@
     <string name="side_panel_files_title">ファイル</string>
     <string name="side_panel_files_desc">ファイルエクスプローラー</string>
     <string name="action_copy">コピー</string>
+    <string name="message_actions">メッセージ操作</string>
     <string name="action_copy_markdown">Markdownとしてコピー</string>
     <string name="action_copied">コピーしました</string>
     <string name="tool_copy_block">%1$sをコピー</string>
@@ -1617,4 +1618,6 @@
     <string name="codex_hooks_untrusted">未信頼</string>
     <string name="codex_hooks_modified">変更済み</string>
     <string name="codex_hooks_managed">管理対象</string>
+    <string name="add_to_chat">チャットに追加</string>
+    <string name="remove_chat_quote">引用を削除</string>
 </resources>

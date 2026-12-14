@@ -878,6 +878,7 @@
     <string name="side_panel_files_title">ফাইল</string>
     <string name="side_panel_files_desc">ফাইল এক্সপ্লোরার</string>
     <string name="action_copy">কপি</string>
+    <string name="message_actions">বার্তার বিকল্পসমূহ</string>
     <string name="action_copy_markdown">Markdown হিসেবে কপি করুন</string>
     <string name="action_copied">কপি হয়েছে</string>
     <string name="tool_copy_block">%1$s কপি করুন</string>
@@ -1546,4 +1547,6 @@
     <string name="codex_hooks_untrusted">অবিশ্বস্ত</string>
     <string name="codex_hooks_modified">পরিবর্তিত</string>
     <string name="codex_hooks_managed">পরিচালিত</string>
+    <string name="add_to_chat">চ্যাটে যোগ করুন</string>
+    <string name="remove_chat_quote">উদ্ধৃতি সরান</string>
 </resources>

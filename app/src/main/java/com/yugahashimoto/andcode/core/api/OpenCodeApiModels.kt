@@ -43,6 +43,7 @@ data class OpenCodeSession(
     val time: OpenCodeTime = OpenCodeTime(),
     val tokens: OpenCodeSessionTokens? = null,
     val share: OpenCodeSessionShare? = null,
+    @kotlinx.serialization.Transient val codexFork: Boolean = false,
 )
 
 @Serializable
@@ -451,7 +452,7 @@ sealed interface OpenCodeEvent {
 
     data class MessageUpdated(val info: OpenCodeMessageInfo) : OpenCodeEvent
 
-    data class MessagePartUpdated(val part: OpenCodePart) : OpenCodeEvent
+    data class MessagePartUpdated(val part: OpenCodePart, val settled: Boolean = false) : OpenCodeEvent
 
     data class MessagePartDelta(
         val sessionId: String,
@@ -459,16 +460,9 @@ sealed interface OpenCodeEvent {
         val partId: String,
         val field: String,
         val delta: String,
-        /** Cumulative text if the same delta may already be visible from a cached snapshot. */
+        /** Cumulative text when available, so reopening during a delta cannot append it twice. */
         val snapshot: String? = null,
-    ) : OpenCodeEvent {
-        fun textAfter(previous: String): String =
-            when {
-                snapshot == null -> previous + delta
-                previous.startsWith(snapshot) -> previous
-                else -> snapshot
-            }
-    }
+    ) : OpenCodeEvent
 
     data class PermissionAsked(val request: PermissionRequest) : OpenCodeEvent
 
