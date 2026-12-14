@@ -1,5 +1,6 @@
 name: Device APK
 on:
+  workflow_dispatch: {}
   push:
     branches: [personal-1252]
 permissions:
