@@ -77,7 +77,9 @@ class MessageActionsInstrumentedTest {
 
         composeRule.onNodeWithText("Question", useUnmergedTree = true).performTouchInput { click() }
 
-        composeRule.waitUntil(5_000) { toolbar.status == TextToolbarStatus.Hidden }
+        // A transient Hidden state before the collapsed selection is laid out is insufficient.
+        composeRule.waitForIdle()
+        composeRule.runOnIdle { assertTrue(toolbar.status == TextToolbarStatus.Hidden) }
         input.assertIsFocused().assertTextContains("draft")
         assertTrue(input.fetchSemanticsNode().config[SemanticsProperties.TextSelectionRange].collapsed)
         input.performTextInput("!")
