@@ -1000,6 +1000,7 @@ class ChatViewModel(
     private var stickySessionError: String? = null
 
     init {
+        if (backend is CodexTarget) trackCodexUsage(backend)
         pullRequestStatuses?.let(::trackPullRequests)
         streamErrorFlow?.let { flow ->
             viewModelScope.launch { flow.collect { streamError = it } }
@@ -1381,6 +1382,26 @@ class ChatViewModel(
         }
     }
 
+    // The cumulative ledger is independent of context occupancy and can change after idle.
+    private fun trackCodexUsage(target: CodexTarget) {
+        viewModelScope.launch {
+            // StateFlow can conflate A -> B -> A. Opening B cleared the usage even if we
+            // never observed B, so reopening A must trigger a new read.
+            uiState
+                .map { it.sessionId to it.chatGeneration }
+                .distinctUntilChanged()
+                .collectLatest { (id, generation) ->
+                    if (id == null) return@collectLatest
+                    target.observeUsage(id).collect { rows ->
+                        val usage = summarizeTokenUsage(rows.map { it.tokens })
+                        _uiState.update {
+                            if (it.sessionId == id && it.chatGeneration == generation) it.copy(sessionUsage = usage) else it
+                        }
+                    }
+                }
+        }
+    }
+
     private fun refreshContextUsage(sessionId: String) {
         val currentBackend = backend ?: return
         viewModelScope.launch {
@@ -1403,7 +1424,7 @@ class ChatViewModel(
                     } else {
                         it.copy(
                             contextTokensUsed = used,
-                            sessionUsage = usage,
+                            sessionUsage = if (currentBackend is CodexTarget) it.sessionUsage else usage,
                         )
                     }
                 }
