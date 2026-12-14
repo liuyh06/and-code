@@ -3,13 +3,24 @@ package com.yugahashimoto.andcode.feature.chat
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalTextToolbar
+import androidx.compose.ui.platform.TextToolbar
 
 /**
  * Bumped whenever the user taps empty chat space: every inline selection container keyed on it is
@@ -41,6 +52,35 @@ internal class ComposerSelectionReset {
         touched = false
         generation++
         return true
+    }
+}
+
+// Recreate only the editor. The draft and cursor live outside the keyed subtree.
+@Composable
+internal fun ComposerField(
+    reset: ComposerSelectionReset,
+    toolbar: TextToolbar,
+    content: @Composable (Modifier) -> Unit,
+) {
+    val initialGeneration = remember { reset.generation }
+    CompositionLocalProvider(LocalTextToolbar provides toolbar) {
+        key(reset.generation) {
+            val requester = remember { FocusRequester() }
+            content(
+                Modifier
+                    .focusRequester(requester)
+                    .onFocusChanged { reset.focused = it.isFocused }
+                    .pointerInput(reset) {
+                        awaitEachGesture {
+                            awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                            reset.touched = true
+                        }
+                    },
+            )
+            if (reset.generation != initialGeneration) {
+                LaunchedEffect(requester) { requester.requestFocus() }
+            }
+        }
     }
 }
 
