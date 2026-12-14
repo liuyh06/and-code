@@ -69,6 +69,7 @@ private operator fun OpenCodeSessionTokens.plus(other: OpenCodeSessionTokens) =
 internal class CodexUsageStore(private val directory: File) {
     private val changes = MutableSharedFlow<String>(extraBufferCapacity = 64, onBufferOverflow = BufferOverflow.DROP_OLDEST)
     val updates = changes.asSharedFlow()
+
     // The turn/start response and turn/started notification can arrive in either order.
     private val models = mutableMapOf<String, Pair<String, String>>()
     private val starts = mutableMapOf<String, Pair<String, CodexTurnUsage>>()
