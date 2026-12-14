@@ -3724,14 +3724,7 @@ class ChatViewModel(
                 val messageParts = streamPartsFor(event.messageId)
                 val updatedPart =
                     when (val existing = messageParts[event.partId]) {
-                        is ChatPart.Text -> {
-                            val full = event.snapshot
-                            when {
-                                full == null -> existing.copy(text = existing.text + event.delta)
-                                existing.text.startsWith(full) -> existing
-                                else -> existing.copy(text = full)
-                            }
-                        }
+                        is ChatPart.Text -> existing.copy(text = event.textAfter(existing.text))
                         is ChatPart.Reasoning -> existing.copy(text = existing.text + event.delta)
                         // A delta can outrun the part event that introduces it; start the part here
                         // rather than dropping the text on the floor.
@@ -3739,7 +3732,7 @@ class ChatViewModel(
                             if (event.field == "reasoning") {
                                 ChatPart.Reasoning(event.partId, event.delta)
                             } else {
-                                ChatPart.Text(event.partId, event.snapshot ?: event.delta)
+                                ChatPart.Text(event.partId, event.textAfter(""))
                             }
                         else -> return
                     }
