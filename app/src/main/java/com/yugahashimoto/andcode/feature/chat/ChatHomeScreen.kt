@@ -107,6 +107,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -360,16 +361,23 @@ fun ChatHomeScreen(
     val listState = rememberLazyListState()
     val textToolbar = LocalTextToolbar.current
     val selectionReset =
-        remember(textToolbar) {
+        remember {
             ChatSelectionReset {
                 // Keep the editor and IME alive. Paste can be visible even with no selection.
                 val selection = inputValue.selection
                 if (!selection.collapsed) {
                     inputValue = inputValue.copy(selection = TextRange(selection.max))
                 }
-                if (textToolbar.status == TextToolbarStatus.Shown) textToolbar.hide()
             }
         }
+    LaunchedEffect(selectionReset.generation) {
+        if (selectionReset.generation == 0) return@LaunchedEffect
+        // BasicTextField can show Paste again when it lays out the collapsed selection.
+        // Close the toolbar after that layout, including for an already empty field.
+        withFrameNanos {
+            if (textToolbar.status == TextToolbarStatus.Shown) textToolbar.hide()
+        }
+    }
     var showModelPicker by remember { mutableStateOf(false) }
     var showRateLimitSheet by remember { mutableStateOf(false) }
     val errorKind = classifyChatError(state.error)
