@@ -110,9 +110,6 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
@@ -123,7 +120,6 @@ import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
-import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.ContentScale
@@ -131,7 +127,6 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalTextToolbar
-import androidx.compose.ui.platform.TextToolbar
 import androidx.compose.ui.platform.TextToolbarStatus
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
@@ -1926,35 +1921,6 @@ private fun ChatRetryCard(retry: RunRetry) {
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-        }
-    }
-}
-
-// Recreate only the editor. The draft and cursor live outside the keyed subtree.
-@Composable
-private fun ComposerField(
-    reset: ComposerSelectionReset,
-    toolbar: TextToolbar,
-    content: @Composable (Modifier) -> Unit,
-) {
-    val initialGeneration = remember { reset.generation }
-    CompositionLocalProvider(LocalTextToolbar provides toolbar) {
-        key(reset.generation) {
-            val requester = remember { FocusRequester() }
-            content(
-                Modifier
-                    .focusRequester(requester)
-                    .onFocusChanged { reset.focused = it.isFocused }
-                    .pointerInput(reset) {
-                        awaitEachGesture {
-                            awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                            reset.touched = true
-                        }
-                    },
-            )
-            if (reset.generation != initialGeneration) {
-                LaunchedEffect(requester) { requester.requestFocus() }
-            }
         }
     }
 }
