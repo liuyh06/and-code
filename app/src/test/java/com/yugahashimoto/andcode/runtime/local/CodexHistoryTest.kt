@@ -38,6 +38,31 @@ class CodexHistoryTest {
     private fun newStore(): ClaudeMessageStore = ClaudeMessageStore(File(tempFolder.root, "codex-messages.json"), defaultCodexJson)
 
     @Test
+    fun `reproduce upstream loss of final text on a late command`() {
+        val store = newStore()
+        val parser = CodexItemParser()
+        fun send(method: String, raw: String): CodexItemParser.Parsed {
+            val parsed = parser.handleNotification("s", method, parseObject(raw))
+            parsed.messages.forEach { store.upsert("s", it) }
+            return parsed
+        }
+        send("item/started", """{"turnId":"t","item":{"type":"commandExecution","id":"cmd","status":"inProgress"}}""")
+        send("item/completed", """{"turnId":"t","item":{"type":"agentMessage","id":"a","text":"done"}}""")
+        send("turn/completed", """{"turn":{"id":"t"}}""")
+        assertEquals("done", store.list("s").single().text)
+        repeat(2) {
+            send(
+                "item/completed",
+                """{"turnId":"t","item":{"type":"commandExecution","id":"cmd","status":"completed","aggregatedOutput":"ok"}}""",
+            )
+            val reply = store.list("s").single()
+            assertEquals(listOf("cmd"), reply.parts.map { it.id })
+            assertTrue(reply.text.isNullOrBlank())
+            assertEquals("ok", reply.parts.first().state?.get("output")?.jsonPrimitive?.content)
+        }
+    }
+
+    @Test
     fun `entries convert into ordered user and assistant messages across two turns with tools and timestamps`() {
         val entries =
             listOf(
