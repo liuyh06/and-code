@@ -43,6 +43,7 @@ data class OpenCodeSession(
     val time: OpenCodeTime = OpenCodeTime(),
     val tokens: OpenCodeSessionTokens? = null,
     val share: OpenCodeSessionShare? = null,
+    @kotlinx.serialization.Transient val codexFork: Boolean = false,
 )
 
 @Serializable
@@ -451,7 +452,7 @@ sealed interface OpenCodeEvent {
 
     data class MessageUpdated(val info: OpenCodeMessageInfo) : OpenCodeEvent
 
-    data class MessagePartUpdated(val part: OpenCodePart) : OpenCodeEvent
+    data class MessagePartUpdated(val part: OpenCodePart, val settled: Boolean = false) : OpenCodeEvent
 
     data class MessagePartDelta(
         val sessionId: String,

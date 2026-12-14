@@ -1,0 +1,13 @@
+<resources>
+    <string name="drawer_activity">Vista de actividad</string>
+    <string name="drawer_activity_options">Opciones de actividad</string>
+    <string name="drawer_priority">Prioridad</string>
+    <string name="drawer_today">Hoy</string>
+    <string name="drawer_yesterday">Ayer</string>
+    <string name="drawer_earlier">Anteriores</string>
+    <string name="drawer_wait_approval">Esperando autorización</string>
+    <string name="drawer_wait_answer">Esperando respuesta</string>
+    <string name="drawer_run_failed">Error de ejecución</string>
+    <string name="drawer_clear_read">Ocultar chats leídos de la actividad reciente</string>
+    <string name="drawer_restore">Restaurar valores predeterminados</string>
+</resources>

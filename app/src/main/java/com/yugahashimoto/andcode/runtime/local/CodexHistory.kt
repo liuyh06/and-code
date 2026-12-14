@@ -47,6 +47,27 @@ internal fun codexThreadItemsListParams(
         put("sortDirection", JsonPrimitive("desc"))
     }
 
+// The server records background commands when they exit, sometimes after the final answer.
+// Move only commands with a known start. Equal or missing timestamps keep their original order.
+internal fun commandsInStartOrder(entries: List<JsonObject>): List<JsonObject> {
+    fun JsonObject.start() = longOrNull("startedAtMs") ?: (get("item") as? JsonObject)?.longOrNull("startedAtMs")
+    val ordered = entries.toMutableList()
+    for (i in ordered.indices) {
+        val entry = ordered[i]
+        if ((entry["item"] as? JsonObject)?.string("type") != "commandExecution") continue
+        val start = entry.start() ?: continue
+        val turn = entry.string("turnId") ?: continue
+        var position = i
+        while (position > 0) {
+            val previous = ordered[position - 1]
+            if (previous.string("turnId") != turn || (previous.start() ?: break) <= start) break
+            ordered[position--] = previous
+        }
+        ordered[position] = entry
+    }
+    return ordered
+}
+
 /**
  * Converts `thread/items/list` [entries] for [sessionId] into [OpenCodeMessage]s in display order.
  *
@@ -68,7 +89,7 @@ internal fun codexHistoryMessages(
 
     // No turn is forgotten along the way: the parser is thrown away with this call, and keeping its
     // turns means items of one turn still merge if another turn's items come between them.
-    for (entry in entries) {
+    for (entry in commandsInStartOrder(entries)) {
         val turnId = entry.string("turnId") ?: continue
         val item = entry["item"] as? JsonObject ?: continue
 
@@ -84,7 +105,12 @@ internal fun codexHistoryMessages(
 
         for (message in parsed.messages) {
             val previous = messagesById[message.info.id]
-            val mergedTime = mergeHistoryTime(previous?.info?.time, message.info.time, startedAtMs, completedAtMs)
+            val merged = mergeHistoryTime(previous?.info?.time, message.info.time, startedAtMs, completedAtMs)
+            val mergedTime = if (item.string("phase") == "final_answer" && completedAtMs != null) {
+                merged.copy(completed = completedAtMs)
+            } else {
+                merged
+            }
             messagesById[message.info.id] = message.copy(info = message.info.copy(time = mergedTime))
         }
     }
@@ -164,6 +190,11 @@ internal fun recoverCodexMessages(
     replay.forEachIndexed { index, message ->
         val local = matches[index]
         if (local == null) {
+            while (cursor < cached.size && cursor !in matched) {
+                val key = cached[cursor].info.id
+                if (!key.startsWith("partial-origin:") && !key.startsWith("codex-turn-partial-")) break
+                result.add(cached[cursor++])
+            }
             result.add(message)
         } else {
             keepCachedBefore(local)
@@ -188,7 +219,7 @@ private fun legacyPromptIndex(
     val reply = replay.getOrNull(index + 1)?.takeIf { it.info.role == "assistant" } ?: return null
     val previous = positions[reply.info.id]?.minus(1) ?: return null
     val local = cached.getOrNull(previous)
-    return previous.takeIf { local?.info?.role == "user" && local.text == prompt.text }
+    return previous.takeIf { local?.info?.role == "user" && local.text == prompt.text && !local.info.id.startsWith("partial-origin:") }
 }
 
 private fun mergeCachedMessage(
@@ -210,7 +241,15 @@ private fun mergeCachedMessage(
             if (saved != null && part.type == "text" && saved.text.orEmpty().startsWith(part.text.orEmpty())) saved else part
         }
     val ids = recovered.mapTo(mutableSetOf()) { it.id }
-    val time = local.info.time.copy(completed = local.info.time.completed ?: remote.info.time.completed)
+    // Repair older cached replies whose end time was taken from a trailing command.
+    val lastText = local.parts.indexOfLast { it.type == "text" && !it.text.isNullOrBlank() }
+    val repaired = lastText >= 0 && local.parts.drop(lastText + 1).any { it.tool == "bash" } &&
+        remote.parts.lastOrNull()?.id == local.parts[lastText].id
+    val time = if (repaired && remote.info.time.completed != null) {
+        local.info.time.copy(completed = remote.info.time.completed)
+    } else {
+        local.info.time.copy(completed = local.info.time.completed ?: remote.info.time.completed)
+    }
     return local.copy(info = local.info.copy(time = time), parts = recovered + local.parts.filterNot { it.id in ids })
 }
 

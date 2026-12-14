@@ -128,6 +128,21 @@ class CodexTarget(
 
     override suspend fun listSessions(directory: String?): List<OpenCodeSession> = withContext(Dispatchers.IO) { runtime.listSessions() }
 
+    internal suspend fun reconcileIdle(sessionId: String): Boolean =
+        withContext(Dispatchers.IO) { runtime.reconcileIdle(sessionId) }
+
+    internal suspend fun editBranch(
+        sessionId: String,
+        newerUsers: Int,
+        original: String,
+        anchorId: String,
+        cut: CodexCut,
+        directory: String?,
+        title: String?,
+    ): OpenCodeSession = withContext(Dispatchers.IO) {
+        runtime.editBranch(sessionId, newerUsers, original, anchorId, cut, directory ?: "/workspace", title)
+    }
+
     override suspend fun createSession(
         title: String?,
         directory: String?,
@@ -320,12 +335,6 @@ class CodexTarget(
 
     /** The cached model for [modelId], or for Codex's default model when the turn names none. */
     private fun resolveKnownModel(modelId: String?): OpenCodeModel? = (modelId ?: knownDefaultModelId)?.let(knownModels::get)
-
-    internal suspend fun reconcileIdle(sessionId: String): Boolean =
-        withContext(Dispatchers.IO) {
-            val turnId = runtime.activeTurnId(sessionId) ?: return@withContext false
-            runtime.reconcileIdle(sessionId, turnId)
-        }
 
     override suspend fun abortSession(sessionId: String): Boolean = withContext(Dispatchers.IO) { runtime.abort(sessionId) }
 
