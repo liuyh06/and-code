@@ -875,6 +875,131 @@ class ChatViewModelTest {
      * turn two minutes into a long tool call was dropped on screen: the composer came back, the
      * transcript stopped following the run and the tool card spun on while the agent worked.
      */
+
+    @Test
+    fun replayIdle() = runTest(dispatcher) {
+        val backend = FakeBackend()
+        val vm = ChatViewModel(backend)
+        advanceUntilIdle()
+        vm.sendMessage("Hello")
+        runCurrent()
+        val part = OpenCodePart(id = "p1", sessionId = "s1", messageId = "m1", type = "text", text = "partial")
+        backend.historyMessages = listOf(
+            OpenCodeMessage(
+                info = OpenCodeMessageInfo(id = "m1", sessionId = "s1", role = "assistant", time = OpenCodeTime(created = 2)),
+                parts = listOf(part),
+            ),
+        )
+        advanceTimeBy(RESPONSE_POLL_TIMEOUT_MS + 1L)
+        runCurrent()
+        backend.events.emit(OpenCodeEvent.MessagePartUpdated(part))
+        runCurrent()
+        backend.events.emit(OpenCodeEvent.SessionIdle("s1"))
+        runCurrent()
+        assertFalse(vm.uiState.value.isRunning)
+        advanceTimeBy(360_000L)
+        runCurrent()
+        assertEquals(false, vm.uiState.value.isRunning)
+    }
+
+    @Test
+    fun replayLatePart() = runTest(dispatcher) {
+        val backend = FakeBackend()
+        val vm = ChatViewModel(backend)
+        advanceUntilIdle()
+        vm.sendMessage("Hello")
+        runCurrent()
+        val part = OpenCodePart(id = "p1", sessionId = "s1", messageId = "m1", type = "text", text = "partial")
+        backend.historyMessages = listOf(
+            OpenCodeMessage(
+                info = OpenCodeMessageInfo(id = "m1", sessionId = "s1", role = "assistant", time = OpenCodeTime(created = 2)),
+                parts = listOf(part),
+            ),
+        )
+        advanceTimeBy(RESPONSE_POLL_TIMEOUT_MS + 1L)
+        runCurrent()
+        backend.events.emit(OpenCodeEvent.MessagePartUpdated(part))
+        runCurrent()
+        backend.events.emit(OpenCodeEvent.SessionIdle("s1"))
+        runCurrent()
+        assertFalse(vm.uiState.value.isRunning)
+        backend.events.emit(OpenCodeEvent.MessagePartUpdated(part))
+        runCurrent()
+        advanceTimeBy(360_000L)
+        runCurrent()
+        assertEquals(true, vm.uiState.value.isRunning)
+    }
+
+    @Test
+    fun replayRetry() = runTest(dispatcher) {
+        val backend = FakeBackend()
+        val vm = ChatViewModel(backend)
+        advanceUntilIdle()
+        vm.sendMessage("Hello")
+        runCurrent()
+        val part = OpenCodePart(id = "p1", sessionId = "s1", messageId = "m1", type = "text", text = "partial")
+        backend.historyMessages = listOf(
+            OpenCodeMessage(
+                info = OpenCodeMessageInfo(id = "m1", sessionId = "s1", role = "assistant", time = OpenCodeTime(created = 2)),
+                parts = listOf(part),
+            ),
+        )
+        backend.events.emit(OpenCodeEvent.MessagePartUpdated(part))
+        runCurrent()
+        backend.events.emit(OpenCodeEvent.SessionStatusChanged("s1", "retry", com.yugahashimoto.andcode.core.api.RunRetry(1, "Reconnecting")))
+        runCurrent()
+        assertTrue(vm.uiState.value.retry != null)
+        advanceTimeBy(360_000L)
+        runCurrent()
+        assertEquals(true, vm.uiState.value.isRunning)
+    }
+
+    @Test
+    fun replayRetryThenPart() = runTest(dispatcher) {
+        val backend = FakeBackend()
+        val vm = ChatViewModel(backend)
+        advanceUntilIdle()
+        vm.sendMessage("Hello")
+        runCurrent()
+        val part = OpenCodePart(id = "p1", sessionId = "s1", messageId = "m1", type = "text", text = "partial")
+        backend.historyMessages = listOf(
+            OpenCodeMessage(
+                info = OpenCodeMessageInfo(id = "m1", sessionId = "s1", role = "assistant", time = OpenCodeTime(created = 2)),
+                parts = listOf(part),
+            ),
+        )
+        backend.events.emit(OpenCodeEvent.MessagePartUpdated(part))
+        runCurrent()
+        backend.events.emit(OpenCodeEvent.SessionStatusChanged("s1", "retry", com.yugahashimoto.andcode.core.api.RunRetry(1, "Reconnecting")))
+        runCurrent()
+        assertTrue(vm.uiState.value.retry != null)
+        backend.events.emit(OpenCodeEvent.MessagePartUpdated(part))
+        runCurrent()
+        advanceTimeBy(360_000L)
+        runCurrent()
+        assertEquals(false, vm.uiState.value.isRunning)
+    }
+
+    @Test
+    fun replayMissingRetry() = runTest(dispatcher) {
+        val backend = FakeBackend()
+        val vm = ChatViewModel(backend)
+        advanceUntilIdle()
+        vm.sendMessage("Hello")
+        runCurrent()
+        val part = OpenCodePart(id = "p1", sessionId = "s1", messageId = "m1", type = "text", text = "partial")
+        backend.historyMessages = listOf(
+            OpenCodeMessage(
+                info = OpenCodeMessageInfo(id = "m1", sessionId = "s1", role = "assistant", time = OpenCodeTime(created = 2)),
+                parts = listOf(part),
+            ),
+        )
+        backend.events.emit(OpenCodeEvent.MessagePartUpdated(part))
+        runCurrent()
+        advanceTimeBy(360_000L)
+        runCurrent()
+        assertEquals(false, vm.uiState.value.isRunning)
+    }
     @Test
     fun `a fallback poll that times out keeps a turn whose tool is still running`() =
         runTest(dispatcher) {
