@@ -8,6 +8,8 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
+private const val ASYNC_ITEM_COMPLETED = "item/completed"
+
 class CodexAsyncQuestionTest {
     private val json = Json
 
@@ -19,7 +21,7 @@ class CodexAsyncQuestionTest {
                 """{"turnId":"t","item":{"type":"agentMessage","id":"a","delivery":"async","text":"Format?","questions":[
                     {"title":"Format?","options":["Table","List"]},{"title":"Note?","options":null}]}}""",
             ).jsonObject
-        for (method in listOf("item/started", "item/completed", "item/completed")) {
+        for (method in listOf("item/started", ASYNC_ITEM_COMPLETED, ASYNC_ITEM_COMPLETED)) {
             val result = parser.handleNotification("s", method, body)
             assertFalse(result.events.any { it is OpenCodeEvent.QuestionAsked })
             val part = result.messages.single().parts.single()
@@ -44,7 +46,7 @@ class CodexAsyncQuestionTest {
             )
         for (extra in cases) {
             val body = """{"turnId":"t","item":{"id":"a","type":"agentMessage","text":"- Example",$extra}}"""
-            val result = CodexItemParser().handleNotification("s", "item/completed", json.parseToJsonElement(body).jsonObject)
+            val result = CodexItemParser().handleNotification("s", ASYNC_ITEM_COMPLETED, json.parseToJsonElement(body).jsonObject)
             val part = result.messages.single().parts.single()
             assertTrue(part.asyncQuestions.isEmpty())
             assertEquals("- Example", part.text)
