@@ -13,6 +13,7 @@ import com.yugahashimoto.andcode.core.diagnostics.inspectRun
 import com.yugahashimoto.andcode.core.diagnostics.provesRunProgress
 import com.yugahashimoto.andcode.core.util.safeMessage
 import com.yugahashimoto.andcode.feature.chat.isSafeToAutoResume
+import com.yugahashimoto.andcode.runtime.LocalAgent
 import com.yugahashimoto.andcode.runtime.RuntimeRegistry
 import com.yugahashimoto.andcode.runtime.RuntimeState
 import com.yugahashimoto.andcode.runtime.RuntimeTarget
@@ -199,6 +200,11 @@ class RuntimeActivityRepository(
         )
 
     init {
+        // Local ACP exposes a hot flow with no replay. Keep one subscription across selections:
+        // switching away does not stop a turn, and switching back cannot recover its idle event.
+        // Collecting this flow does not start the OpenCode process.
+        val localOpenCode = registry.targets.value.firstOrNull { it.agent == LocalAgent.OPEN_CODE }
+        if (localOpenCode != null) scope.launch { streamEvents(localOpenCode) }
         scope.launch {
             registry.selected.collectLatest selected@{ target ->
                 // A runtime switch does not cancel work already submitted to the previous target.
@@ -218,7 +224,7 @@ class RuntimeActivityRepository(
                 // activity, no idle notification. Reconnection is handled by the retry below, so
                 // opening eagerly and retrying is both simpler and strictly more robust.
                 coroutineScope {
-                    launch { streamEvents(target) }
+                    if (target !== localOpenCode) launch { streamEvents(target) }
                     val exits = target.processExits
                     if (exits != null) {
                         launch { exits.collect { settleInterruptedSessions(target) } }
@@ -277,11 +283,32 @@ class RuntimeActivityRepository(
                 true
             }
             .collect { event ->
-                mutableState.update { it.copy(streamError = null) }
+                if (registry.selected.value === target) {
+                    mutableState.update { it.copy(streamError = null) }
+                } else if (!isBackgroundCompletion(target, event)) {
+                    return@collect
+                }
                 if (event.provesRunProgress()) event.sessionIdOrNull()?.let(::recordActivity)
                 mutableEvents.emit(event)
                 handle(target, event)
             }
+    }
+
+    // Only finish runs we already track for this runtime. In particular, background deltas,
+    // connection events and permission prompts must not enter the selected runtime's UI.
+    private fun isBackgroundCompletion(
+        target: RuntimeTarget,
+        event: OpenCodeEvent,
+    ): Boolean {
+        val sessionId =
+            when (event) {
+                is OpenCodeEvent.SessionIdle -> event.sessionId
+                is OpenCodeEvent.SessionError -> event.sessionId
+                is OpenCodeEvent.SessionStatusChanged -> event.sessionId.takeIf { event.status == "idle" }
+                else -> null
+            } ?: return false
+        if (sessionId !in mutableState.value.activeSessionIds) return false
+        return synchronized(activityLock) { sessionTargets[sessionId] == target.id }
     }
 
     /**
