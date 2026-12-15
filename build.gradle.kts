@@ -49,3 +49,11 @@ allprojects {
         dependsOn(rootProject.tasks.named("spotlessCheck"), rootProject.tasks.named("detekt"))
     }
 }
+
+val verifyTranslations by tasks.registering(Exec::class) {
+    commandLine("bash", "check-keys.sh")
+}
+
+tasks.named("detekt") {
+    dependsOn(verifyTranslations)
+}
