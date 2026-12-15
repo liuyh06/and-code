@@ -16,6 +16,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import java.util.logging.Handler
+import java.util.logging.LogRecord
+import java.util.logging.Logger
 
 class CodexUsageStoreTest {
     @get:Rule
@@ -26,6 +29,43 @@ class CodexUsageStoreTest {
             """{"total":{"totalTokens":$total},"last":{"inputTokens":1000,"cachedInputTokens":600,
             "outputTokens":200,"reasoningOutputTokens":50,"totalTokens":1200}}""",
         ).jsonObject
+
+    @Test
+    fun `failed writes warn without disclosing the session and preserve the previous ledger`() {
+        val store = CodexUsageStore(folder.root)
+        val session = "private-session"
+        store.started(session, "a")
+        store.record(session, "a", sample(1200))
+        val before = store.read(session)
+        assertEquals(1, before.size)
+        val blocked = folder.newFolder("$session.json.tmp")
+        val logger = Logger.getLogger("CodexUsageStore")
+        val warnings = mutableListOf<LogRecord>()
+        val handler =
+            object : Handler() {
+                override fun publish(record: LogRecord) {
+                    warnings.add(record)
+                }
+
+                override fun flush() = Unit
+
+                override fun close() = Unit
+            }
+        logger.addHandler(handler)
+        try {
+            store.record(session, "a", sample(2400))
+        } finally {
+            logger.removeHandler(handler)
+        }
+        val warning = warnings.single()
+        assertTrue(warning.message.startsWith("Could not save Codex usage"))
+        assertTrue(session !in warning.message && folder.root.path !in warning.message)
+        assertNull(warning.thrown)
+        assertEquals(before, store.read(session))
+        assertTrue(blocked.delete())
+        store.record(session, "a", sample(2400))
+        assertTrue(before != store.read(session))
+    }
 
     @Test
     fun `live usage survives reopening without importing earlier costs or fetching history`() =

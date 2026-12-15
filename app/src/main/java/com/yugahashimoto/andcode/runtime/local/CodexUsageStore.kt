@@ -8,6 +8,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import java.io.File
+import java.util.logging.Logger
 
 @Serializable
 internal data class CodexTurnUsage(
@@ -141,7 +142,14 @@ internal class CodexUsageStore(private val directory: File) {
             directory.mkdirs()
             val temporary = File(directory, "${file.name}.tmp")
             temporary.writeText(defaultCodexJson.encodeToString(updated))
-            if (!temporary.renameTo(file)) temporary.delete()
+            if (!temporary.renameTo(file)) {
+                temporary.delete()
+                error("Could not replace usage file")
+            }
+        }.onFailure { error ->
+            if (error is Error) throw error
+            // Exception messages may contain paths, session IDs or serialized data.
+            Logger.getLogger("CodexUsageStore").warning("Could not save Codex usage (${error.javaClass.simpleName})")
         }
     }
 }
