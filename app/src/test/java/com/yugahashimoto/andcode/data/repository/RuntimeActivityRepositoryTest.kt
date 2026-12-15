@@ -252,6 +252,110 @@ class RuntimeActivityRepositoryTest {
         }
 
     @Test
+    fun `probe OpenCode normal`() =
+        runTest {
+            val dispatcher = StandardTestDispatcher(testScheduler)
+            val current = FakeTarget(id = "opencode", requireConnected = false)
+            val next = FakeTarget(id = "claude", requireConnected = false)
+            current.state.value = RuntimeState.Connected("1.0")
+            next.state.value = RuntimeState.Connected("1.0")
+            val stream = MutableSharedFlow<OpenCodeEvent>(extraBufferCapacity = 256)
+            current.eventFlows.addLast(stream)
+            val registry =
+                RuntimeRegistry(
+                    store = FakeStore(selectedRuntimeId = current.id),
+                    localTarget = current,
+                    additionalTargets = listOf(next),
+                    remoteFactory = { error("unused") },
+                )
+            val repository = RuntimeActivityRepository(registry, TestScope(dispatcher))
+            advanceUntilIdle()
+
+            assertEquals(1, stream.subscriptionCount.value)
+            stream.emit(OpenCodeEvent.SessionStatusChanged("A", "busy"))
+            stream.emit(OpenCodeEvent.SessionStatusChanged("B", "busy"))
+            runCurrent()
+            assertEquals(setOf("A", "B"), repository.state.value.activeSessionIds)
+
+            assertEquals(true, stream.tryEmit(OpenCodeEvent.SessionIdle("A")))
+            assertEquals(true, stream.tryEmit(OpenCodeEvent.SessionStatusChanged("A", "idle")))
+            runCurrent()
+
+            assertEquals(setOf("B"), repository.state.value.activeSessionIds)
+        }
+
+    @Test
+    fun `probe OpenCode away`() =
+        runTest {
+            val dispatcher = StandardTestDispatcher(testScheduler)
+            val current = FakeTarget(id = "opencode", requireConnected = false)
+            val next = FakeTarget(id = "claude", requireConnected = false)
+            current.state.value = RuntimeState.Connected("1.0")
+            next.state.value = RuntimeState.Connected("1.0")
+            val stream = MutableSharedFlow<OpenCodeEvent>(extraBufferCapacity = 256)
+            current.eventFlows.addLast(stream)
+            val registry =
+                RuntimeRegistry(
+                    store = FakeStore(selectedRuntimeId = current.id),
+                    localTarget = current,
+                    additionalTargets = listOf(next),
+                    remoteFactory = { error("unused") },
+                )
+            val repository = RuntimeActivityRepository(registry, TestScope(dispatcher))
+            advanceUntilIdle()
+
+            assertEquals(1, stream.subscriptionCount.value)
+            stream.emit(OpenCodeEvent.SessionStatusChanged("A", "busy"))
+            stream.emit(OpenCodeEvent.SessionStatusChanged("B", "busy"))
+            runCurrent()
+            assertEquals(setOf("A", "B"), repository.state.value.activeSessionIds)
+            registry.select(next.id)
+            runCurrent()
+            assertEquals(0, stream.subscriptionCount.value)
+            assertEquals(true, stream.tryEmit(OpenCodeEvent.SessionIdle("A")))
+            assertEquals(true, stream.tryEmit(OpenCodeEvent.SessionStatusChanged("A", "idle")))
+            runCurrent()
+            current.eventFlows.addLast(stream)
+            registry.select(current.id)
+            runCurrent()
+            assertEquals(1, stream.subscriptionCount.value)
+            assertEquals(setOf("A", "B"), repository.state.value.activeSessionIds)
+        }
+
+    @Test
+    fun `probe OpenCode full`() =
+        runTest {
+            val dispatcher = StandardTestDispatcher(testScheduler)
+            val current = FakeTarget(id = "opencode", requireConnected = false)
+            val next = FakeTarget(id = "claude", requireConnected = false)
+            current.state.value = RuntimeState.Connected("1.0")
+            next.state.value = RuntimeState.Connected("1.0")
+            val stream = MutableSharedFlow<OpenCodeEvent>(extraBufferCapacity = 256)
+            current.eventFlows.addLast(stream)
+            val registry =
+                RuntimeRegistry(
+                    store = FakeStore(selectedRuntimeId = current.id),
+                    localTarget = current,
+                    additionalTargets = listOf(next),
+                    remoteFactory = { error("unused") },
+                )
+            val repository = RuntimeActivityRepository(registry, TestScope(dispatcher))
+            advanceUntilIdle()
+
+            assertEquals(1, stream.subscriptionCount.value)
+            stream.emit(OpenCodeEvent.SessionStatusChanged("A", "busy"))
+            stream.emit(OpenCodeEvent.SessionStatusChanged("B", "busy"))
+            runCurrent()
+            assertEquals(setOf("A", "B"), repository.state.value.activeSessionIds)
+            repeat(256) { assertTrue(stream.tryEmit(OpenCodeEvent.SessionStatusChanged("B", "busy"))) }
+            assertEquals(false, stream.tryEmit(OpenCodeEvent.SessionIdle("A")))
+            assertEquals(false, stream.tryEmit(OpenCodeEvent.SessionStatusChanged("A", "idle")))
+            runCurrent()
+
+            assertEquals(setOf("A", "B"), repository.state.value.activeSessionIds)
+        }
+
+    @Test
     fun `switching runtimes keeps an in-flight session active`() =
         runTest {
             val dispatcher = StandardTestDispatcher(testScheduler)
