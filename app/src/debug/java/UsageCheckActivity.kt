@@ -60,6 +60,9 @@ class UsageCheckActivity : ComponentActivity() {
                     SessionToolsPanel(SessionToolsUiState(usage=state.sessionUsage),SessionToolsActions(),{})
                 } }
                 verify("one",2400L)
+                open("missing")
+                verify("one",2400L)
+                Log.i("UsageFixture","Immediate return restored")
                 verify("missing",null)
                 verify("one",2400L)
                 start()
