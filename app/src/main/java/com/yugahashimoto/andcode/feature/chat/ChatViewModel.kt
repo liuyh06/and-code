@@ -40,6 +40,8 @@ import com.yugahashimoto.andcode.runtime.LocalAgent
 import com.yugahashimoto.andcode.runtime.OpenCodeBackend
 import com.yugahashimoto.andcode.runtime.PermissionResponse
 import com.yugahashimoto.andcode.runtime.RuntimeTarget
+import com.yugahashimoto.andcode.runtime.local.CodexCut
+import com.yugahashimoto.andcode.runtime.local.CodexTarget
 import com.yugahashimoto.andcode.runtime.local.StagedSystemPrompt
 import com.yugahashimoto.andcode.runtime.local.VideoAttachmentHelper
 import kotlinx.coroutines.CancellationException
@@ -82,7 +84,11 @@ data class TodoItem(
 sealed interface ChatPart {
     val id: String
 
-    data class Text(override val id: String, val text: String) : ChatPart
+    data class Text(
+        override val id: String,
+        val text: String,
+        val asyncQuestions: List<QuestionPrompt> = emptyList(),
+    ) : ChatPart
 
     data class Reasoning(override val id: String, val text: String) : ChatPart
 
@@ -393,6 +399,7 @@ private data class QueuedPrompt(
      * have no such list and keep their bubble, also after they move to this queue on reconnect.
      */
     val drawn: Boolean = true,
+    val preserveComposer: Boolean = false,
 ) {
     fun belongsTo(
         id: String?,
@@ -420,7 +427,7 @@ internal fun OpenCodePart.toChatPart(messageId: String): ChatPart? {
     val partId = id ?: return null
     val stateMap = state.orEmpty()
     return when (type) {
-        "text" -> ChatPart.Text(partId, text.orEmpty())
+        "text" -> ChatPart.Text(partId, text.orEmpty(), asyncQuestions)
         "reasoning" -> ChatPart.Reasoning(partId, extractReasoningText(text, stateMap))
         "file", "image" -> {
             val partUrl = url.orEmpty()
@@ -665,6 +672,8 @@ data class ChatUiState(
     val pendingQuestions: List<PendingQuestionUi> = emptyList(),
     val isConnected: Boolean = false,
     val isRunning: Boolean = false,
+    val runBeganAt: Long = 0L,
+    val progressAt: Long = 0L,
     val isLoadingHistory: Boolean = false,
     /** The initial transcript read failed or timed out, so the error card offers a retry (#652). */
     val historyLoadFailed: Boolean = false,
@@ -739,6 +748,8 @@ data class ChatUiState(
      * same handoff [partialText] uses for dictation.
      */
     val editDraft: String? = null,
+    val branchingEdit: Boolean = false,
+    val branchError: String? = null,
     /** The diff dialog open on a tapped [ChatPart.Patch] card, or null when none is open. */
     val patchDiff: PatchDiffState? = null,
 )
@@ -769,6 +780,7 @@ class ChatViewModel(
     /** Reports a question that was answered or declined, so its notification can be cancelled. */
     private val onQuestionResolved: (String) -> Unit = {},
     private val onSessionCreated: () -> Unit = {},
+    private val onEditArchived: (String) -> Unit = {},
     /**
      * Records [ChatUiState.draftSystemPrompt] against the session the first message just created.
      *
@@ -882,6 +894,7 @@ class ChatViewModel(
      * kills the process), so that send silently discarded the run the user was watching.
      */
     private val isSessionRunning: (String) -> Boolean = { false },
+    private val sessionRunStartedAt: (String) -> Long? = { null },
 ) : ViewModel() {
     /** [workspaceAttachmentNoteTemplate] split around its placeholder, or null when it has none. */
     private val workspaceNoteAffixes: Pair<String, String>? = workspaceNoteAffixesFor(workspaceAttachmentNoteTemplate)
@@ -992,6 +1005,7 @@ class ChatViewModel(
     private var stickySessionError: String? = null
 
     init {
+        if (backend is CodexTarget) trackCodexUsage(backend)
         pullRequestStatuses?.let(::trackPullRequests)
         streamErrorFlow?.let { flow ->
             viewModelScope.launch { flow.collect { streamError = it } }
@@ -1112,7 +1126,7 @@ class ChatViewModel(
                             }
                             return@collectLatest
                         }
-                        recordProgress()
+                        resumeRunClock()
                         if (!monitorStalls) return@collectLatest
                         while (true) {
                             awaitForeground()
@@ -1373,6 +1387,26 @@ class ChatViewModel(
         }
     }
 
+    // The cumulative ledger is independent of context occupancy and can change after idle.
+    private fun trackCodexUsage(target: CodexTarget) {
+        viewModelScope.launch {
+            // StateFlow can conflate A -> B -> A. Opening B cleared the usage even if we
+            // never observed B, so reopening A must trigger a new read.
+            uiState
+                .map { it.sessionId to it.chatGeneration }
+                .distinctUntilChanged()
+                .collectLatest { (id, generation) ->
+                    if (id == null) return@collectLatest
+                    target.observeUsage(id).collect { rows ->
+                        val usage = summarizeTokenUsage(rows.map { it.tokens })
+                        _uiState.update {
+                            if (it.sessionId == id && it.chatGeneration == generation) it.copy(sessionUsage = usage) else it
+                        }
+                    }
+                }
+        }
+    }
+
     private fun refreshContextUsage(sessionId: String) {
         val currentBackend = backend ?: return
         viewModelScope.launch {
@@ -1395,7 +1429,7 @@ class ChatViewModel(
                     } else {
                         it.copy(
                             contextTokensUsed = used,
-                            sessionUsage = usage,
+                            sessionUsage = if (currentBackend is CodexTarget) it.sessionUsage else usage,
                         )
                     }
                 }
@@ -1416,6 +1450,7 @@ class ChatViewModel(
         directory: String? = null,
         readOnly: Boolean = false,
         initialDraft: String? = null,
+        branchHistory: List<ChatMessage>? = null,
     ) {
         val currentBackend = backend ?: return
         // A blank id is not a session: loading it would ask the runtime for `session//message` and
@@ -1468,9 +1503,9 @@ class ChatViewModel(
                 sessionTitle = title,
                 parentSession = parent,
                 isReadOnly = readOnly,
-                isLoadingHistory = true,
+                isLoadingHistory = branchHistory == null,
                 historyLoadFailed = false,
-                messages = queuedBubbles,
+                messages = branchHistory ?: queuedBubbles,
                 permissions = emptyList(),
                 pendingQuestions = emptyList(),
                 sessionDirectory = directory?.takeIf { dir -> dir.isNotBlank() },
@@ -1485,13 +1520,13 @@ class ChatViewModel(
                 error = null,
             )
         }
-        if (alreadyRunning) recordProgress()
+        if (alreadyRunning) resumeRunClock()
         if (parent == null) resolveParentSession(sessionId)
         refreshPendingQuestions(sessionId)
         // Snapshotted before the load so a drain below (which removes the prompt from the queue)
         // cannot make the in-flight reload drop the bubble it had already drawn.
         val retainedQueuedTexts = heldQueuedTexts(sessionId)
-        loadSessionHistory(currentBackend, sessionId, retainedQueuedTexts, readOnly)
+        if (branchHistory == null) loadSessionHistory(currentBackend, sessionId, retainedQueuedTexts, readOnly)
     }
 
     /**
@@ -1955,11 +1990,79 @@ class ChatViewModel(
         }
     }
 
+    fun resendCodexEdit(messageId: String, replacement: String) {
+        val codex = backend as? CodexTarget ?: return
+        val source = _uiState.value
+        val id = source.sessionId ?: return
+        if (source.isReadOnly || isForking || replacement.isBlank()) return
+        val users = source.messages.filter { it.isUser }
+        val index = users.indexOfFirst { it.id == messageId }
+        if (index < 0) return
+        fun stillHere() = _uiState.value.chatGeneration == source.chatGeneration && _uiState.value.sessionId == id
+        isForking = true
+        _uiState.update { it.copy(branchingEdit = true, branchError = null) }
+        viewModelScope.launch {
+            try {
+                check(source.attachments.isEmpty() && source.queuedMessages.isEmpty() && source.offlineQueue.isEmpty()) {
+                    "Finish or remove pending attachments and queued messages first."
+                }
+                if (source.isRunning) {
+                    cancelSteers(id)
+                    closeInterruptWindow(id)
+                    onSessionAborted(id)
+                    if (!codex.reconcileIdle(id) && stillHere()) codex.abortSession(id)
+                    if (stillHere() && _uiState.value.isRunning && codex.reconcileIdle(id)) handleSessionIdle(id)
+                    val stopped = withTimeoutOrNull(15_000L) {
+                        while (stillHere() && _uiState.value.isRunning) delay(100)
+                        true
+                    }
+                    check(stopped == true) { "Codex is still running. Try again after it stops." }
+                }
+                if (!stillHere()) return@launch
+                val branch = codex.editBranch(
+                    id, users.drop(index + 1).count { !it.id.startsWith("partial-") }, users[index].text, messageId, CodexCut.BEFORE_USER,
+                    source.sessionDirectory ?: source.selectedWorkspacePath, source.sessionTitle.takeIf { it.isNotBlank() },
+                )
+                val history = codex.listMessages(branch.id).mapNotNull(::toUiMessage)
+                onSessionCreated()
+                if (!stillHere()) return@launch
+                check(_uiState.value.isConnected) { "Reconnect to Codex before resending." }
+                check(!_uiState.value.isRunning && _uiState.value.attachments.isEmpty())
+                openSession(branch.id, branch.title, directory = branch.directory, branchHistory = history)
+                sendMessage(replacement.trim(), fromQueue = false, editBranchId = branch.id) {
+                    // turn/start has accepted this exact edit. Archive separately so a failure
+                    // cannot trigger send recovery or interrupt polling of the new reply.
+                    viewModelScope.launch {
+                        try {
+                            codex.archiveSession(id)
+                            onEditArchived(id)
+                        } catch (error: CancellationException) {
+                            throw error
+                        } catch (error: Exception) {
+                            if (_uiState.value.sessionId == branch.id) {
+                                reportError("Edit sent. Could not confirm archiving the original chat.")
+                            }
+                        } finally {
+                            onSessionCreated()
+                        }
+                    }
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                if (stillHere()) _uiState.update { it.copy(branchError = error.safeMessage("Codex edit failed")) }
+            } finally {
+                isForking = false
+                _uiState.update { it.copy(branchingEdit = false) }
+            }
+        }
+    }
+
     /**
      * Forks the active session into a new chat that ends with [messageId], and opens it.
      *
      * Backends with [com.yugahashimoto.andcode.runtime.RuntimeCapabilities.forkSessions] (OpenCode)
-     * perform a native server-side fork. Other agents (Claude Code, Codex, Antigravity) create a
+     * perform a native server-side fork. Codex branches by turn. Other agents create a
      * new session in the same workspace and pre-fill the composer with the transcript up to
      * [messageId] so the user can continue the branched conversation seamlessly.
      */
@@ -1969,13 +2072,35 @@ class ChatViewModel(
         if (_uiState.value.isRunning || _uiState.value.isReadOnly || isForking) return
         val nativeFork = (currentBackend as? RuntimeTarget)?.capabilities?.forkSessions == true
         val snapshotMessages = _uiState.value.messages
+        val selected = snapshotMessages.indexOfFirst { it.id == messageId && !it.isUser }
+        if (selected < 0) return
         val generation = _uiState.value.chatGeneration
         val currentTitle = _uiState.value.sessionTitle
         val currentDirectory = _uiState.value.sessionDirectory ?: _uiState.value.selectedWorkspacePath
         isForking = true
         viewModelScope.launch {
             try {
-                if (nativeFork) {
+                if (currentBackend is CodexTarget) {
+                    val anchor = snapshotMessages.take(selected + 1).lastOrNull { it.isUser }
+                    if (anchor == null) {
+                        reportError("Could not locate the original Codex prompt")
+                        return@launch
+                    }
+                    try {
+                        val fork = currentBackend.editBranch(
+                            sessionId, snapshotMessages.drop(selected + 1).count { it.isUser && !it.id.startsWith("partial-") },
+                            anchor.text, anchor.id, CodexCut.AFTER_REPLY, currentDirectory, formatForkedTitle(currentTitle),
+                        )
+                        onSessionCreated()
+                        if (_uiState.value.chatGeneration == generation && !_uiState.value.isRunning) {
+                            openSession(fork.id, fork.title, directory = fork.directory)
+                        }
+                    } catch (error: CancellationException) {
+                        throw error
+                    } catch (error: Exception) {
+                        if (_uiState.value.chatGeneration == generation) reportError(error)
+                    }
+                } else if (nativeFork) {
                     val boundary = forkBoundaryAfter(snapshotMessages, messageId)
                     runCatching { currentBackend.forkSession(sessionId, boundary) }
                         .onSuccess { forked ->
@@ -2221,6 +2346,31 @@ class ChatViewModel(
         sendMessage(text, fromQueue = false)
     }
 
+    /** Send just the card answer. Never consume the composer or interrupt the current turn. */
+    fun sendAsyncReply(sessionId: String, text: String): Boolean {
+        val state = _uiState.value
+        if (state.sessionId != sessionId || state.isReadOnly || !state.isConnected || text.isBlank()) return false
+        val target = backend as? RuntimeTarget ?: return false
+        val bubble = optimisticBubble(text, emptyList(), emptyList())
+        if (state.isRunning) {
+            if (!target.capabilities.supportsSteering) return false
+            submitSteer(target, PromptRequest(text = text), bubble, text, preserveComposer = true)
+        } else {
+            val prompt =
+                QueuedPrompt(
+                    text = text,
+                    attachments = emptyList(),
+                    imagePreviews = emptyList(),
+                    sessionId = sessionId,
+                    draftGeneration = state.chatGeneration,
+                    drawn = false,
+                    preserveComposer = true,
+                )
+            startPrompt(target, prompt, bubble, state.copy(attachments = emptyList(), imagePreviews = emptyList())) {}
+        }
+        return true
+    }
+
     fun sendWithBehavior(
         text: String,
         behavior: SendBehavior,
@@ -2335,17 +2485,22 @@ class ChatViewModel(
         request: PromptRequest,
         userMessage: ChatMessage,
         normalized: String,
+        preserveComposer: Boolean = false,
     ) {
         val state = _uiState.value
         val draft = userMessage.copy(parts = listOf(ChatPart.Text(id = userMessage.id, text = normalized)))
         _uiState.update {
-            it.copy(messages = it.messages + userMessage.copy(steered = true), attachments = emptyList(), imagePreviews = emptyList())
+            it.copy(
+                messages = it.messages + userMessage.copy(steered = true),
+                attachments = if (preserveComposer) it.attachments else emptyList(),
+                imagePreviews = if (preserveComposer) it.imagePreviews else emptyList(),
+            )
         }
         val pending = PendingSteer(state.sessionId, state.chatGeneration, target, request, draft)
         pendingSteers.add(pending)
         state.sessionId?.let { id ->
             trackUndelivered(id, userMessage.id)
-            clearDraft(id)
+            if (!preserveComposer) clearDraft(id)
             flushSteers(id)
         }
         if (pending in pendingSteers) {
@@ -2424,6 +2579,8 @@ class ChatViewModel(
         queuedPreviewText: String? = null,
         overrideBehavior: SendBehavior? = null,
         alreadyDrawn: Boolean = fromQueue,
+        editBranchId: String? = null,
+        onEditAccepted: () -> Unit = {},
     ) {
         val state = _uiState.value
         if (state.isReadOnly) return
@@ -2462,7 +2619,8 @@ class ChatViewModel(
         // (OpenCode expands the template server-side) rather than sent as a plain prompt.
         val target = currentBackend as? RuntimeTarget
         val behavior = resolveSendBehavior(_sendBehavior.value, target?.capabilities, overrideBehavior)
-        val slashCommand = matchSlashCommand(normalized)
+        if (editBranchId != null && (state.sessionId != editBranchId || state.isRunning || !state.isConnected)) return
+        val slashCommand = if (editBranchId == null) matchSlashCommand(normalized) else null
         if (slashCommand != null) {
             sendSlashCommand(slashCommand.first, slashCommand.second, fromQueue, queuedMessageId, alreadyDrawn, behavior)
             return
@@ -2488,7 +2646,7 @@ class ChatViewModel(
             submitDuringTurn(prompt, userMessage, normalized, target, behavior, fromQueue)
             return
         }
-        startPrompt(currentBackend, prompt, userMessage, state)
+        startPrompt(currentBackend, prompt, userMessage, state, onEditAccepted)
     }
 
     private fun holdOfflinePrompt(
@@ -2544,6 +2702,7 @@ class ChatViewModel(
         prompt: QueuedPrompt,
         userMessage: ChatMessage,
         state: ChatUiState,
+        onEditAccepted: () -> Unit,
     ) {
         val target = currentBackend as? RuntimeTarget
         val messageIdsBeforeSend = state.messages.map { it.id }.toSet()
@@ -2553,8 +2712,8 @@ class ChatViewModel(
         _uiState.update {
             it.copy(
                 messages = if (prompt.drawn) it.messages else it.messages + userMessage,
-                attachments = emptyList(),
-                imagePreviews = emptyList(),
+                attachments = if (prompt.preserveComposer) it.attachments else emptyList(),
+                imagePreviews = if (prompt.preserveComposer) it.imagePreviews else emptyList(),
                 isRunning = true,
                 isThinking = true,
                 retry = null,
@@ -2566,12 +2725,12 @@ class ChatViewModel(
         trackOutgoingPrompt(_uiState.value.sessionId, bubbleId, target, interrupting)
         // A turn that replaces or queues behind a running one leaves isRunning true, so the stall
         // clock has to be restarted here rather than only on the idle-to-running transition.
-        recordProgress()
+        recordProgress(newRun = true)
 
         // Which chat asked, captured here because the coroutine below does not begin until the
         // dispatcher runs it - long enough for another chat to have been started. See
         // applyDraftSystemPrompt.
-        launchPrompt(currentBackend, prompt, bubbleId, state, messageIdsBeforeSend, pendingPreviewsByFilename)
+        launchPrompt(currentBackend, prompt, bubbleId, state, messageIdsBeforeSend, pendingPreviewsByFilename, onEditAccepted)
     }
 
     private fun launchPrompt(
@@ -2581,6 +2740,7 @@ class ChatViewModel(
         state: ChatUiState,
         messageIdsBeforeSend: Set<String>,
         pendingPreviewsByFilename: Map<String, Bitmap>,
+        onEditAccepted: () -> Unit,
     ) {
         val draftGeneration = prompt.draftGeneration
         val interrupting = state.isRunning
@@ -2640,8 +2800,9 @@ class ChatViewModel(
                     ),
                 )
                 flushSteers(targetSessionId)
+                onEditAccepted()
                 refreshSentTitle(currentBackend, targetSessionId)
-                clearDraft(targetSessionId)
+                if (!prompt.preserveComposer) clearDraft(targetSessionId)
                 pollSentMessage(currentBackend, targetSessionId, messageIdsBeforeSend, pendingPreviewsByFilename)
             }.onFailure { error ->
                 onSendFailed(
@@ -2814,7 +2975,7 @@ class ChatViewModel(
         }
         // A turn that replaces or queues behind a running one leaves isRunning true, so the stall
         // clock has to be restarted here rather than only on the idle-to-running transition.
-        recordProgress()
+        recordProgress(newRun = true)
 
         launchCommand(currentBackend, command, arguments, interrupting, messageIdsBeforeSend)
     }
@@ -3489,13 +3650,21 @@ class ChatViewModel(
         pendingInterrupts -= sessionId
     }
 
+    private fun resumeRunClock() {
+        val started = _uiState.value.sessionId?.let(sessionRunStartedAt)
+        recordProgress(newRun = true, started = started)
+    }
+
     /**
      * Notes that the running turn produced something, which resets the stall clock and takes down
      * a warning the chat may already be showing.
      */
-    private fun recordProgress() {
+    private fun recordProgress(newRun: Boolean = false, started: Long? = null) {
         lastProgressAt = now()
-        if (_uiState.value.stall != null) _uiState.update { it.copy(stall = null) }
+        val progress = lastProgressAt
+        _uiState.update {
+            it.copy(stall = null, progressAt = progress, runBeganAt = if (newRun) started ?: progress else it.runBeganAt)
+        }
     }
 
     /**
@@ -3538,6 +3707,12 @@ class ChatViewModel(
         sessionId: String,
         silentFor: Long,
     ) {
+        if (currentBackend is CodexTarget && currentBackend.reconcileIdle(sessionId)) {
+            if (_uiState.value.sessionId == sessionId && _uiState.value.isRunning &&
+                now() - lastProgressAt >= STALL_THRESHOLD_MS
+            ) handleSessionIdle(sessionId)
+            return
+        }
         val health = runCatching { currentBackend.health() }
         val transcript = runCatching { currentBackend.listMessages(sessionId) }
         // Probing is not instant. Anything it learned about a turn that has ended in the meantime,

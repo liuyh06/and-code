@@ -1,0 +1,22 @@
+<resources>
+    <string name="digest_header">Chat summaries</string>
+    <string name="digest_enabled">AI summaries</string>
+    <string name="digest_cost">Send recent chat text to Codex after the first reply and periodically. Uses model quota. When off, previews stay local.</string>
+    <string name="digest_titles">Generate titles</string>
+    <string name="digest_descriptions">Generate descriptions</string>
+    <string name="digest_model">Summary model</string>
+    <string name="digest_default">Codex default</string>
+    <string name="digest_frequency">After first reply</string>
+    <string name="digest_rounds">Every %1$d turns</string>
+    <string name="digest_language">Summary language</string>
+    <string name="digest_auto">Match user language</string>
+    <string name="digest_batch">Summarize chat history</string>
+    <string name="digest_pending">%1$d pending</string>
+    <string name="digest_count">%1$d idle chats</string>
+    <string name="digest_confirm">Send excerpts from %1$d listed Codex chats for new summaries? Each chat uses a separate request. Manual titles are preserved.</string>
+    <string name="digest_start">Summarize</string>
+    <string name="digest_no_models">Could not load models. Reopen to retry.</string>
+    <string name="digest_refresh">Regenerate summary</string>
+    <string name="digest_busy">Summarizing…</string>
+    <string name="digest_failed">Summary failed. Long press to retry.</string>
+</resources>

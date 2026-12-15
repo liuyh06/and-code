@@ -130,7 +130,10 @@ private fun settleRunningTools(messages: List<OpenCodeMessage>): List<OpenCodeMe
             parts =
                 message.parts.map { part ->
                     val status = part.state?.get("status")?.jsonPrimitive?.contentOrNull
-                    if (part.type == "tool" && status in setOf("running", "pending")) {
+                    if (part.asyncQuestions.isNotEmpty()) {
+                        // History has no indication whether a non-blocking question was already answered.
+                        part.copy(asyncQuestions = emptyList())
+                    } else if (part.type == "tool" && status in setOf("running", "pending")) {
                         part.copy(state = part.state.orEmpty() + ("status" to JsonPrimitive("error")))
                     } else {
                         part
@@ -192,6 +195,11 @@ internal fun recoverCodexMessages(
     replay.forEachIndexed { index, message ->
         val local = matches[index]
         if (local == null) {
+            while (cursor < cached.size && cursor !in matched) {
+                val key = cached[cursor].info.id
+                if (!key.startsWith("partial-origin:") && !key.startsWith("codex-turn-partial-")) break
+                result.add(cached[cursor++])
+            }
             result.add(message)
         } else {
             keepCachedBefore(local)
@@ -216,7 +224,7 @@ private fun legacyPromptIndex(
     val reply = replay.getOrNull(index + 1)?.takeIf { it.info.role == "assistant" } ?: return null
     val previous = positions[reply.info.id]?.minus(1) ?: return null
     val local = cached.getOrNull(previous)
-    return previous.takeIf { local?.info?.role == "user" && local.text == prompt.text }
+    return previous.takeIf { local?.info?.role == "user" && local.text == prompt.text && !local.info.id.startsWith("partial-origin:") }
 }
 
 private fun mergeCachedMessage(

@@ -61,9 +61,12 @@ import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.ForkRight
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.PendingActions
@@ -89,6 +92,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -271,6 +275,7 @@ fun ChatHomeScreen(
     onToggleAutoAccept: (Boolean) -> Unit = {},
     supportsSteering: Boolean = false,
     onSendWithBehavior: ((String, SendBehavior) -> Unit)? = null,
+    onSendAsyncReply: ((String, String) -> Boolean)? = null,
     onResolveSteer: (String, Boolean) -> Unit = { _, _ -> },
     forcesQueue: Boolean = false,
     enterToSend: Boolean = false,
@@ -284,6 +289,8 @@ fun ChatHomeScreen(
      * "Delete from here" are hidden.
      */
     canEditMessages: Boolean = false,
+    canBranchEdit: Boolean = false,
+    onBranchEdit: (String, String) -> Unit = { _, _ -> },
     /** Removes the last user message (and its reply) and hands its text back via [state]'s edit draft. */
     onEditLastMessage: () -> Unit = {},
     /** Removes the tapped user message and everything after it from the chat and the model's context. */
@@ -356,6 +363,9 @@ fun ChatHomeScreen(
     var inputValue by rememberSaveable(stateSaver = TextFieldValue.Saver) {
         mutableStateOf(TextFieldValue(""))
     }
+    var editId by rememberSaveable(state.sessionId) { mutableStateOf<String?>(null) }
+    var revised by rememberSaveable(state.sessionId) { mutableStateOf("") }
+    var attempted by rememberSaveable(state.sessionId) { mutableStateOf(false) }
     var quote by rememberSaveable(state.sessionId, state.chatGeneration) { mutableStateOf<String?>(null) }
     var quoteSource by rememberSaveable(state.sessionId, state.chatGeneration) { mutableStateOf<String?>(null) }
     val input = inputValue.text
@@ -377,14 +387,22 @@ fun ChatHomeScreen(
     val runtimeNotReady = errorKind == ChatErrorKind.RUNTIME_NOT_READY && state.messages.isEmpty()
     val isAtBottom = remember { mutableStateOf(true) }
     var scrollAnchor by remember { mutableStateOf(ChatScrollAnchor()) }
+    val runningNow by rememberUpdatedState(state.isRunning)
     var programmaticScroll by remember { mutableStateOf(false) }
     LaunchedEffect(state.sessionId) { scrollAnchor = ChatScrollAnchor() }
+    val dismissSelection = {
+        selectionReset.reset()
+    }
     var showActionSheet by remember { mutableStateOf<MessageActionTarget?>(null) }
     var deleteFromTarget by remember { mutableStateOf<MessageActionTarget?>(null) }
     var activityGroupId by remember { mutableStateOf<String?>(null) }
     var selectedImage by remember { mutableStateOf<ChatImageSource?>(null) }
     var legacyDownload by remember { mutableStateOf<ChatImageSource?>(null) }
     val timelineEntries = remember(state.messages) { groupConversationTimeline(state.messages) }
+    val replyActions = remember(timelineEntries, state.messages, state.isRunning, state.isLoadingHistory) {
+        replyActionsByRow(timelineEntries, state.messages, state.isRunning || state.isLoadingHistory)
+    }
+    val messagesById = remember(state.messages) { state.messages.associateBy { it.id } }
     val clipboardManager = LocalClipboardManager.current
     val haptics = rememberHaptics()
     val coroutineScope = rememberCoroutineScope()
@@ -459,22 +477,28 @@ fun ChatHomeScreen(
     LaunchedEffect(listState) {
         snapshotFlow {
             val info = listState.layoutInfo
-            val viewport = info.toChatListViewport()
-            val atBottom = viewport.isAtBottom()
-            val userScrolling = listState.isScrollInProgress && !programmaticScroll
-            Triple(atBottom, userScrolling, info.viewportSize.height to info.totalItemsCount)
-        }.collect { (atBottom, userScrolling, layoutMetrics) ->
+            ChatScrollSnapshot(
+                viewport = info.toChatListViewport(),
+                lastVisibleSizePx = info.visibleItemsInfo.lastOrNull()?.size,
+                viewportHeightPx = info.viewportSize.height,
+                scrolling = listState.isScrollInProgress,
+                programmatic = programmaticScroll,
+                running = runningNow,
+            )
+        }.collect { snapshot ->
+            if (snapshot.programmatic) return@collect
+            val atBottom = snapshot.viewport.isAtBottom()
             isAtBottom.value = atBottom
-            val (viewportHeightPx, totalItemsCount) = layoutMetrics
-            val afterScroll = scrollAnchor.onUserScrollChanged(isUserScrolling = userScrolling, isAtBottom = atBottom)
+            val afterScroll = scrollAnchor.onUserScrollChanged(isUserScrolling = snapshot.scrolling, isAtBottom = atBottom)
             val decision =
                 afterScroll.onLayoutChanged(
-                    viewportHeightPx = viewportHeightPx,
-                    totalItemsCount = totalItemsCount,
+                    viewportHeightPx = snapshot.viewportHeightPx,
+                    totalItemsCount = snapshot.viewport.totalItemsCount,
                     isAtBottom = atBottom,
+                    isRunning = snapshot.running,
                 )
             scrollAnchor = decision.anchor
-            if (decision.shouldScroll && !userScrolling) {
+            if (decision.shouldScroll && !snapshot.scrolling) {
                 programmaticScroll = true
                 try {
                     listState.scrollToBottomOfList(animate = decision.animate)
@@ -689,6 +713,15 @@ fun ChatHomeScreen(
                                 // for (see issue #269).
                                 val lastUserMessageId = state.messages.lastOrNull { it.isUser }?.id
                                 items(timelineEntries, key = { it.id }) { entry ->
+                                    val sessionId = state.sessionId
+                                    if (entry is TimelineEntry.Body && entry.part.asyncQuestions.isNotEmpty() &&
+                                        sessionId != null && !state.isReadOnly && onSendAsyncReply != null
+                                    ) {
+                                        AsyncQuestionCard(sessionId, entry.part, state.isConnected) { reply ->
+                                            onSendAsyncReply(sessionId, reply)
+                                        }
+                                        return@items
+                                    }
                                     val copyable =
                                         when (entry) {
                                             is TimelineEntry.UserMessage ->
@@ -709,29 +742,53 @@ fun ChatHomeScreen(
                                             is TimelineEntry.Error -> null
                                             is TimelineEntry.Footer -> null
                                         }
-                                    MessageActions(
-                                        selectable = entry is TimelineEntry.Body,
-                                        onQuote =
-                                            if (state.isReadOnly) {
-                                                null
-                                            } else {
-                                                { selected ->
-                                                    quote = selected
-                                                    quoteSource = entry.id
-                                                    selectionReset.reset()
-                                                }
+                                    Column(Modifier.fillMaxWidth()) {
+                                        MessageActions(
+                                            onQuote = if (state.isReadOnly) null else { selected ->
+                                                quote = selected
+                                                quoteSource = entry.id
+                                                dismissSelection()
                                             },
-                                        clearSelection = selectionReset::reset,
-                                        onOpen = copyable?.let { target -> { showActionSheet = target } },
-                                    ) {
-                                        TimelineEntryRow(
-                                            entry,
-                                            onOpenActivity = { activityGroupId = it },
-                                            onOpenSubagent = onOpenSubagent,
-                                            onImageClick = { selectedImage = it },
-                                            onPreviewRequested = { url -> onPreviewRequested(PreviewTarget.Url(url)) },
-                                            onOpenProviderSettings = onOpenProviderSettings,
-                                        )
+                                            selectable = entry is TimelineEntry.Body,
+                                            clearSelection = selectionReset::reset,
+                                            onOpen = copyable?.let { target -> { showActionSheet = target } },
+                                        ) {
+                                            TimelineEntryRow(
+                                                entry,
+                                                onOpenActivity = { activityGroupId = it },
+                                                onOpenSubagent = onOpenSubagent,
+                                                onImageClick = { selectedImage = it },
+                                                onPreviewRequested = { url -> onPreviewRequested(PreviewTarget.Url(url)) },
+                                                onOpenProviderSettings = onOpenProviderSettings,
+                                            )
+                                        }
+                                        val shortcut = if (entry is TimelineEntry.UserMessage) {
+                                            ReplyActions(entry.message.id, entry.message.text)
+                                        } else {
+                                            replyActions[entry.id]
+                                        }
+                                        if (shortcut != null) {
+                                            MessageShortcuts(
+                                                user = entry is TimelineEntry.UserMessage,
+                                                text = shortcut.text,
+                                                canFork = canForkSessions && !state.isReadOnly &&
+                                                    !state.isRunning && state.sessionId != null,
+                                                onFork = { onForkSession(shortcut.messageId) },
+                                                onEdit = if (canBranchEdit && entry is TimelineEntry.UserMessage &&
+                                                    !state.isReadOnly && state.sessionId != null && !state.isLoadingHistory
+                                                ) {
+                                                    {
+                                                        revised = entry.message.text
+                                                        attempted = false
+                                                        editId = entry.message.id
+                                                    }
+                                                } else null,
+                                                onCopy = {
+                                                    clipboardManager.setText(AnnotatedString(it))
+                                                    haptics.perform(HapticEvent.TICK)
+                                                },
+                                            )
+                                        }
                                     }
                                 }
                                 // A run that has gone quiet says so here, in place of the "Processing"
@@ -748,7 +805,7 @@ fun ChatHomeScreen(
                                     // The runtime is waiting out a provider failure. Saying so beats a
                                     // "Processing" label that reads the same as a model that is just slow.
                                     item(key = "retry") { ChatRetryCard(retry = state.retry) }
-                                } else if (state.isRunning && timelineEntries.isNotEmpty()) {
+                                } else if (state.isReadOnly && state.isRunning && timelineEntries.isNotEmpty()) {
                                     item(key = "processing") {
                                         Text(
                                             text = stringResource(R.string.processing),
@@ -809,6 +866,8 @@ fun ChatHomeScreen(
                                 programmaticScroll = true
                                 try {
                                     listState.scrollToBottomOfList(animate = true)
+                                    // The reply may have grown while the jump was animating.
+                                    listState.scrollToBottomOfList(animate = false)
                                 } finally {
                                     programmaticScroll = false
                                 }
@@ -839,43 +898,26 @@ fun ChatHomeScreen(
                 )
             }
 
-            when (val preview = previewState) {
-                is PreviewUiState.Active ->
-                    key(preview.target.key) {
-                        ChatPreviewCard(
-                            target = preview.target,
-                            isForeground = isForeground,
-                            workspaceDir = previewWorkspaceDir,
-                            onMinimize = onPreviewMinimize,
-                            onExpand = onExpandPreview,
-                            onClose = onClosePreview,
-                            agentControlEnabled = agentControlEnabled,
-                            onEnableAgentControl = onEnableAgentControl,
-                            modifier = Modifier.padding(bottom = 6.dp),
-                        )
-                    }
-                PreviewUiState.None ->
-                    if (previewTargets.isNotEmpty()) {
-                        PreviewReopenBar(
-                            targets = previewTargets,
-                            onSelect = onPreviewRequested,
-                            modifier = Modifier.padding(bottom = 6.dp),
-                        )
-                    }
-                is PreviewUiState.Collapsed ->
-                    // Sits directly above the message field, bottom-right, where it is easy to reach
-                    // and clearly visible against the composer.
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
-                        horizontalArrangement = Arrangement.End,
-                    ) {
-                        FloatingPreviewButton(onClick = onPreviewRestore)
-                    }
-            }
+            ChatPreviewSection(
+                previewState = previewState,
+                previewTargets = previewTargets,
+                isForeground = isForeground,
+                previewWorkspaceDir = previewWorkspaceDir,
+                agentControlEnabled = agentControlEnabled,
+                onEnableAgentControl = onEnableAgentControl,
+                onPreviewRequested = onPreviewRequested,
+                onPreviewMinimize = onPreviewMinimize,
+                onPreviewRestore = onPreviewRestore,
+                onExpandPreview = onExpandPreview,
+                onClosePreview = onClosePreview,
+            )
 
             if (!runtimeNotReady && state.isReadOnly) {
                 SubagentReadOnlyBar()
             } else if (!runtimeNotReady) {
+                if (state.isRunning || state.permissions.isNotEmpty() || state.pendingQuestions.isNotEmpty()) {
+                    RunIndicator(state)
+                }
                 quote?.let { text ->
                     QuotePreview(
                         text = text,
@@ -1116,8 +1158,53 @@ fun ChatHomeScreen(
         ChatDiffDialog(state = patchDiff, onDismiss = onDismissPatchDiff)
     }
 
+    if (canBranchEdit && !state.isReadOnly) editId?.let { id ->
+        val busy = state.branchingEdit
+        val message = messagesById[id]
+        val blocked = state.attachments.isNotEmpty() || state.queuedMessages.isNotEmpty() || state.offlineQueue.isNotEmpty()
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { if (!busy) editId = null },
+            title = { Text(stringResource(R.string.action_edit_message)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(stringResource(if (state.isRunning) R.string.codex_edit_stop else R.string.codex_edit_info))
+                    OutlinedTextField(
+                        value = revised,
+                        onValueChange = { revised = it },
+                        enabled = !busy,
+                        modifier = Modifier.fillMaxWidth().testTag("codex-edit-text"),
+                        minLines = 3,
+                        maxLines = 7,
+                    )
+                    if (message?.attachments?.isNotEmpty() == true) Text(stringResource(R.string.codex_edit_text_only))
+                    if (blocked || message == null) Text(stringResource(R.string.codex_edit_pending))
+                    if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+                    if (attempted) state.branchError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !busy && !blocked && message != null && revised.isNotBlank() && state.isConnected,
+                    onClick = {
+                        attempted = true
+                        onSaveDraft(state.sessionId ?: return@TextButton, inputValue.text)
+                        onBranchEdit(id, revised)
+                    },
+                ) { Text(stringResource(R.string.codex_edit_send)) }
+            },
+            dismissButton = {
+                TextButton(enabled = !busy, onClick = { editId = null }) { Text(stringResource(R.string.cancel)) }
+            },
+        )
+    }
+
     showActionSheet?.let { target ->
-        ModalBottomSheet(onDismissRequest = { showActionSheet = null }) {
+        ModalBottomSheet(
+            onDismissRequest = {
+                dismissSelection()
+                showActionSheet = null
+            },
+        ) {
             Column(modifier = Modifier.padding(bottom = 32.dp)) {
                 DropdownMenuItem(
                     text = { Text(stringResource(R.string.action_copy)) },
@@ -1135,7 +1222,7 @@ fun ChatHomeScreen(
                         showActionSheet = null
                     },
                 )
-                if (canForkSessions && !state.isReadOnly && !state.isRunning) {
+                if (messagesById[target.id]?.isUser == false && canForkSessions && !state.isReadOnly && !state.isRunning) {
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.action_fork_session)) },
                         onClick = {
@@ -1145,7 +1232,19 @@ fun ChatHomeScreen(
                         },
                     )
                 }
-                if (target.canEdit && !state.isReadOnly) {
+                if (canBranchEdit && messagesById[target.id]?.isUser == true && !state.isReadOnly &&
+                    state.sessionId != null && !state.isLoadingHistory
+                ) {
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.action_edit_message)) },
+                        onClick = {
+                            revised = target.text
+                            attempted = false
+                            editId = target.id
+                            showActionSheet = null
+                        },
+                    )
+                } else if (target.canEdit && !state.isReadOnly) {
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.action_edit_message)) },
                         onClick = {
@@ -1213,6 +1312,55 @@ fun ChatHomeScreen(
                 }
             },
         )
+    }
+}
+
+@Composable
+private fun ChatPreviewSection(
+    previewState: PreviewUiState,
+    previewTargets: List<PreviewTarget>,
+    isForeground: Boolean,
+    previewWorkspaceDir: File?,
+    agentControlEnabled: Boolean,
+    onEnableAgentControl: (() -> Unit)?,
+    onPreviewRequested: (PreviewTarget) -> Unit,
+    onPreviewMinimize: () -> Unit,
+    onPreviewRestore: () -> Unit,
+    onExpandPreview: (PreviewTarget) -> Unit,
+    onClosePreview: () -> Unit,
+) {
+    when (val preview = previewState) {
+        is PreviewUiState.Active ->
+            key(preview.target.key) {
+                ChatPreviewCard(
+                    target = preview.target,
+                    isForeground = isForeground,
+                    workspaceDir = previewWorkspaceDir,
+                    onMinimize = onPreviewMinimize,
+                    onExpand = onExpandPreview,
+                    onClose = onClosePreview,
+                    agentControlEnabled = agentControlEnabled,
+                    onEnableAgentControl = onEnableAgentControl,
+                    modifier = Modifier.padding(bottom = 6.dp),
+                )
+            }
+        PreviewUiState.None ->
+            if (previewTargets.isNotEmpty()) {
+                PreviewReopenBar(
+                    targets = previewTargets,
+                    onSelect = onPreviewRequested,
+                    modifier = Modifier.padding(bottom = 6.dp),
+                )
+            }
+        is PreviewUiState.Collapsed ->
+            // Sits directly above the message field, bottom-right, where it is easy to reach
+            // and clearly visible against the composer.
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
+                horizontalArrangement = Arrangement.End,
+            ) {
+                FloatingPreviewButton(onClick = onPreviewRestore)
+            }
     }
 }
 
@@ -1955,7 +2103,106 @@ private fun ChatRetryCard(retry: RunRetry) {
     }
 }
 
-@Suppress("LongParameterList", "LongMethod", "CyclomaticComplexMethod")
+@Composable
+private fun MessageShortcuts(
+    user: Boolean,
+    text: String,
+    canFork: Boolean,
+    onFork: () -> Unit,
+    onEdit: (() -> Unit)?,
+    onCopy: (String) -> Unit,
+) {
+    var copies by remember { mutableStateOf(0) }
+    if (copies > 0) {
+        LaunchedEffect(copies) {
+            delay(1400)
+            copies = 0
+        }
+    }
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = if (user) Arrangement.End else Arrangement.Start) {
+        val tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f)
+        if (!user) {
+            IconButton(onClick = onFork, enabled = canFork) {
+                Icon(
+                    Icons.Default.ForkRight,
+                    stringResource(R.string.action_fork_session),
+                    Modifier.size(18.dp),
+                    tint = if (canFork) tint else tint.copy(alpha = 0.3f),
+                )
+            }
+        }
+        if (text.isNotBlank()) {
+            IconButton(onClick = {
+                onCopy(text)
+                copies++
+            }) {
+                Icon(
+                    if (copies > 0) Icons.Default.Check else Icons.Default.ContentCopy,
+                    stringResource(R.string.action_copy),
+                    Modifier.size(18.dp),
+                    tint = if (copies > 0) MaterialTheme.colorScheme.primary else tint,
+                )
+            }
+        }
+        if (onEdit != null) {
+            IconButton(onClick = onEdit, modifier = Modifier.testTag("codex-edit")) {
+                Icon(Icons.Default.Edit, stringResource(R.string.action_edit_message), Modifier.size(18.dp), tint)
+            }
+        }
+    }
+}
+
+@Composable
+private fun RunIndicator(state: ChatUiState) {
+    var now by remember(state.runBeganAt) { mutableStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(state.runBeganAt) {
+        while (true) {
+            delay(1000)
+            now = System.currentTimeMillis()
+        }
+    }
+    val elapsed = if (state.runBeganAt > 0) (now - state.runBeganAt).coerceAtLeast(0) / 1000 else 0L
+    val quiet = if (state.progressAt > 0) (now - state.progressAt).coerceAtLeast(0) / 1000 else elapsed
+    val tool = remember(state.messages) {
+        state.messages.lastOrNull()?.takeUnless { it.isUser }?.let { summarizeActivity(it.parts).running }
+    }
+    val waiting = state.permissions.isNotEmpty() || state.pendingQuestions.isNotEmpty()
+    val offline = !state.isConnected || state.reconnectStalled
+    val label = when {
+        waiting -> stringResource(R.string.run_input)
+        offline -> stringResource(R.string.chat_status_disconnected)
+        state.retry != null -> stringResource(R.string.run_retry)
+        quiet >= 30 -> stringResource(R.string.run_quiet, quiet)
+        state.stall != null -> stringResource(R.string.chat_stall_title)
+        tool != null -> stringResource(R.string.run_tool, tool.name)
+        else -> stringResource(R.string.processing)
+    }
+    val paused = waiting || offline || quiet >= 30 || state.retry != null || state.stall != null
+    val dark = androidx.compose.foundation.isSystemInDarkTheme()
+    val tint = when {
+        offline && !waiting -> MaterialTheme.colorScheme.error
+        paused -> if (dark) Color(0xFFFFC66D) else Color(0xFF915000)
+        tool != null -> if (dark) Color(0xFF91C8FF) else Color(0xFF145EA1)
+        else -> if (dark) Color(0xFF79DBA6) else Color(0xFF116B42)
+    }
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        if (paused) {
+            Icon(if (offline && !waiting) Icons.Default.WarningAmber else Icons.Default.Schedule, null, Modifier.size(16.dp), tint)
+        } else {
+            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = tint)
+        }
+        Text(label, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium)
+        Text(runDuration(elapsed), style = MaterialTheme.typography.labelMedium)
+    }
+}
+
+internal fun runDuration(seconds: Long): String =
+    if (seconds < 60) "${seconds}s" else "${seconds / 60}m ${seconds % 60}s"
+
 @Composable
 private fun ChatComposer(
     hasContent: Boolean,

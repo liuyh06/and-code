@@ -33,6 +33,9 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onSubscription
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -128,6 +131,21 @@ class CodexTarget(
 
     override suspend fun listSessions(directory: String?): List<OpenCodeSession> = withContext(Dispatchers.IO) { runtime.listSessions() }
 
+    internal suspend fun reconcileIdle(sessionId: String): Boolean =
+        withContext(Dispatchers.IO) { runtime.reconcileIdle(sessionId) }
+
+    internal suspend fun editBranch(
+        sessionId: String,
+        newerUsers: Int,
+        original: String,
+        anchorId: String,
+        cut: CodexCut,
+        directory: String?,
+        title: String?,
+    ): OpenCodeSession = withContext(Dispatchers.IO) {
+        runtime.editBranch(sessionId, newerUsers, original, anchorId, cut, directory ?: "/workspace", title)
+    }
+
     override suspend fun createSession(
         title: String?,
         directory: String?,
@@ -149,8 +167,15 @@ class CodexTarget(
     override suspend fun listMessages(sessionId: String): List<OpenCodeMessage> =
         withContext(Dispatchers.IO) { runtime.listMessages(sessionId) }
 
-    internal suspend fun recordedUsage(sessionId: String): List<CodexTurnUsage> =
-        withContext(Dispatchers.IO) { runtime.usage.read(sessionId) }
+    // Subscribe before the initial read so a write during a session switch cannot be missed.
+    internal fun observeUsage(sessionId: String): Flow<List<CodexTurnUsage>> =
+        runtime.usage.updates
+            .onSubscription { emit(sessionId) }
+            .filter { it == sessionId }
+            .map { recordedUsage(sessionId).orEmpty() }
+
+    internal suspend fun recordedUsage(sessionId: String): List<CodexTurnUsage>? =
+        withContext(Dispatchers.IO) { runtime.usage.readOrNull(sessionId) }
 
     // listMessages backfills a chat's whole history into the message store, which keeps every chat
     // in memory: reading it for each listed chat is not something a background scan may cause.
@@ -323,12 +348,6 @@ class CodexTarget(
 
     /** The cached model for [modelId], or for Codex's default model when the turn names none. */
     private fun resolveKnownModel(modelId: String?): OpenCodeModel? = (modelId ?: knownDefaultModelId)?.let(knownModels::get)
-
-    internal suspend fun reconcileIdle(sessionId: String): Boolean =
-        withContext(Dispatchers.IO) {
-            val turnId = runtime.activeTurnId(sessionId) ?: return@withContext false
-            runtime.reconcileIdle(sessionId, turnId)
-        }
 
     override suspend fun abortSession(sessionId: String): Boolean = withContext(Dispatchers.IO) { runtime.abort(sessionId) }
 

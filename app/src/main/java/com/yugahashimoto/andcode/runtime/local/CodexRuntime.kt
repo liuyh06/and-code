@@ -72,6 +72,11 @@ class CodexRuntime(
     private val json = defaultCodexJson
     private val events = MutableSharedFlow<OpenCodeEvent>(extraBufferCapacity = 256)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val summaryClient = CodexSummaryClient()
+    internal var summaries: CodexSummaryStore? = null
+    internal suspend fun summarize(input: String, model: String, language: String) =
+        summaryClient.generate(ensureServer(), input, model, language)
+
     private val messageStore = ClaudeMessageStore(File(runtimeDirectory, "codex-messages.json"), json)
     internal val usage = CodexUsageStore(File(runtimeDirectory, "codex-usage"))
     private val itemParser = CodexItemParser(messageStore::list)
@@ -452,6 +457,68 @@ class CodexRuntime(
         return requireNotNull(result[THREAD_KEY]?.jsonObject) { "Codex thread not found: $sessionId" }
     }
 
+    internal suspend fun editBranch(
+        sessionId: String,
+        newerUsers: Int,
+        original: String,
+        anchorId: String,
+        cut: CodexCut,
+        directory: String,
+        title: String?,
+    ): OpenCodeSession {
+        check(reconcileIdle(sessionId)) { "Codex is still running" }
+        // Injected items do not have their own Codex turn. Keep their original anchor so
+        // another edit of the same bubble cannot accidentally fork at a different prompt.
+        val anchor = anchorId.takeIf { it.startsWith("partial-origin:") }?.split(':')
+        val source = anchor?.get(1) ?: sessionId
+        val point = codexEditPoint(
+            source, newerUsers, original, cut, anchor?.get(2), anchor?.get(3)?.toInt() ?: 0,
+            messageId = anchorId,
+        ) { call("thread/turns/list", it) }
+        val result = call("thread/fork", point.forkParams(source, directory))
+        val fork = threadToSession(result.getValue("thread").jsonObject)
+        check(fork.id.isNotBlank() && fork.id != sessionId && fork.id != source)
+        server?.loadedThreads?.markLoaded(fork.id, result)
+        val page = call(
+            "thread/turns/list",
+            buildJsonObject {
+                put("threadId", JsonPrimitive(fork.id))
+                put("sortDirection", JsonPrimitive("desc"))
+                put("limit", JsonPrimitive(1))
+            },
+        )
+        val turns = page.getValue("data") as JsonArray
+        val actual = turns.firstOrNull()?.let { requireNotNull(it.jsonObject.string("id")) }
+        check(actual == point.previousTurn) {
+            "Codex could not verify the branch boundary"
+        }
+        if (point.partial.isNotEmpty()) {
+            // Injected Responses items persist in Codex but aren't returned by thread/turns/list.
+            // Hydrate the complete turns first and mirror the partial one for the chat UI.
+            val history = historyBackfill.listMessages(fork.id)
+            check(point.previousTurn == null || history.isNotEmpty()) { "Could not load Codex branch history" }
+            call("thread/inject_items", buildJsonObject {
+                put("threadId", JsonPrimitive(fork.id))
+                put("items", point.responseItems())
+            })
+            var userIndex = 0
+            val entries = point.partial.mapIndexed { index, item ->
+                val key = if (item.string("type") == "userMessage") {
+                    "partial-origin:$source:${point.beforeTurn}:${userIndex++}"
+                } else "partial-$index"
+                buildJsonObject {
+                    put("turnId", JsonPrimitive("partial-" + point.beforeTurn))
+                    put("item", JsonObject(item + ("id" to JsonPrimitive(key))))
+                }
+            }
+            codexHistoryMessages(fork.id, entries).forEach { messageStore.upsert(fork.id, it) }
+            messageStore.flush()
+        }
+        if (title != null) renameSession(fork.id, title)
+        if (cut == CodexCut.AFTER_REPLY) summaries?.request(fork.id)
+        return fork.copy(title = title ?: fork.title)
+    }
+
     suspend fun createSession(
         title: String?,
         directory: String,
@@ -463,7 +530,7 @@ class CodexRuntime(
         val result = call("thread/start", params)
         val thread = result[THREAD_KEY]?.jsonObject ?: error("Codex did not return a thread")
         val session = threadToSession(thread)
-        server?.loadedThreads?.markLoaded(session.id)
+        server?.loadedThreads?.markLoaded(session.id, result)
         // Its history lives only in the turns this process is about to stream: the first send must
         // not make a thread/items/list round trip looking for history that cannot exist yet.
         historyBackfill.markEmpty(session.id)
@@ -501,7 +568,7 @@ class CodexRuntime(
 
     internal suspend fun reconcileIdle(
         sessionId: String,
-        expected: String?,
+        expected: String? = activeTurnId(sessionId),
         graceMillis: Long = 0,
     ): Boolean {
         val idle =
@@ -541,6 +608,7 @@ class CodexRuntime(
     suspend fun deleteSession(sessionId: String): Boolean =
         runCatching {
             call("thread/delete", buildJsonObject { put(THREAD_ID_KEY, JsonPrimitive(sessionId)) })
+            summaries?.forget(sessionId)
             messageStore.remove(sessionId)
             usage.remove(sessionId)
             historyBackfill.forget(sessionId)
@@ -593,7 +661,8 @@ class CodexRuntime(
             ensureThreadLoaded(sessionId)
             call("turn/start", params).also { result ->
                 val turn = (result["turn"] as? JsonObject)?.string("id")
-                if (turn != null && !model.isNullOrBlank()) usage.model(sessionId, turn, model)
+                val effective = server?.loadedThreads?.acceptedModel(sessionId, model)
+                if (turn != null && effective != null) usage.model(sessionId, turn, effective)
             }
         }
     }
@@ -607,7 +676,7 @@ class CodexRuntime(
         runCatching { request() }.onFailure { error ->
             events.tryEmit(OpenCodeEvent.SessionError(sessionId, error.message))
             events.tryEmit(OpenCodeEvent.SessionIdle(sessionId))
-        }
+        }.getOrThrow()
     }
 
     /**
@@ -784,8 +853,8 @@ class CodexRuntime(
         ensureServer()
         val current = server ?: return
         if (!current.loadedThreads.needsResume(threadId)) return
-        current.client.call("thread/resume", codexThreadResumeParams(threadId))
-        current.loadedThreads.markLoaded(threadId)
+        val result = current.client.call("thread/resume", codexThreadResumeParams(threadId))
+        current.loadedThreads.markLoaded(threadId, result)
     }
 
     private suspend fun call(
@@ -827,6 +896,7 @@ class CodexRuntime(
                 client.call(
                     "initialize",
                     buildJsonObject {
+                        put("capabilities", buildJsonObject { put("experimentalApi", JsonPrimitive(true)) })
                         put(
                             "clientInfo",
                             buildJsonObject {
@@ -867,6 +937,7 @@ class CodexRuntime(
     /** Settles everything that was waiting on an app-server that is no longer running. */
     @Synchronized
     private fun settleServerGone(error: String) {
+        summaryClient.disconnected()
         elicitations.clear()
         sessionsWithTurnInFlight.toMap().forEach { (sessionId, turnId) ->
             sessionsWithTurnInFlight -= sessionId
@@ -926,6 +997,10 @@ class CodexRuntime(
         body: JsonObject,
     ) {
         val sessionId = body.string(THREAD_ID_KEY) ?: return
+        summaryClient[sessionId]?.let {
+            it.receive(method, body)
+            return
+        }
         // Only the ordered notification reader starts a turn. The suspended turn/start
         // caller can resume after turn/completed and would otherwise resurrect that turn.
         if (method == "turn/started") {
@@ -955,12 +1030,26 @@ class CodexRuntime(
                 // A late completion must not settle a replacement or re-announce a repaired turn.
                 return
             }
+            val completed = body["turn"] as? JsonObject
+            if (completedId != null && completed?.string("status") == "completed") {
+                val last = messageStore.list(sessionId).lastOrNull()
+                if (last != null && last.info.role == "assistant" &&
+                    (last.info.id == "codex-turn-$completedId" || last.info.id.startsWith("codex-turn-$completedId-after-"))
+                ) {
+                    val time = last.info.time.copy(completed = System.currentTimeMillis())
+                    messageStore.upsert(sessionId, last.copy(info = last.info.copy(time = time)))
+                }
+            }
             refreshForegroundNeed()
         }
         parsed.messages.forEach { message -> messageStore.upsert(sessionId, message) }
         parsed.events.forEach(events::tryEmit)
         if (parsed.events.any { it is OpenCodeEvent.SessionIdle }) {
             messageStore.flush()
+            val turn = body["turn"] as? JsonObject
+            if (turn?.string("status") == "completed") {
+                turn.string("id")?.let { id -> scope.launch { summaries?.completed(sessionId, id) } }
+            }
         } else if (parsed.messages.isNotEmpty() && checkpoint?.isActive != true) {
             // Coalesce bursts of deltas. The final flush is still immediate on idle.
             checkpoint =
@@ -979,6 +1068,10 @@ class CodexRuntime(
     ) {
         val body = params as? JsonObject
         val sessionId = body?.string(THREAD_ID_KEY)
+        if (sessionId != null && summaryClient[sessionId] != null) {
+            scope.launch { runCatching { client.respondError(id, -32601L, "Tools unavailable for summaries") } }
+            return
+        }
         if (method == CodexElicitations.METHOD) {
             if (!elicitations.receive(id, body) { response -> client.respond(id, response) }) {
                 scope.launch { runCatching { client.respond(id, CodexElicitations.cancelled) } }
@@ -1064,10 +1157,12 @@ class CodexRuntime(
         val updatedAt = (thread["updatedAt"] as? JsonPrimitive)?.longOrNullCompat()?.times(1000) ?: createdAt
         return OpenCodeSession(
             id = id,
+            codexFork = thread.string("forkedFromId") != null,
             parentId = thread.string("parentThreadId")?.takeIf(String::isNotBlank),
             directory = thread.string("cwd"),
             title =
-                thread.string("preview")?.takeIf(String::isNotBlank)
+                thread.string("name")?.takeIf(String::isNotBlank)
+                    ?: thread.string("preview")?.takeIf(String::isNotBlank)
                     ?: thread.string("agentNickname")?.takeIf(String::isNotBlank)
                     ?: DEFAULT_TITLE,
             time = OpenCodeTime(createdAt, updatedAt),
@@ -1165,12 +1260,27 @@ internal const val DEFAULT_SERVICE_TIER = "default"
  * gets its own instance, so a restarted app-server starts with none.
  */
 internal class CodexLoadedThreads {
-    private val ids: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    private val models = ConcurrentHashMap<String, String>()
 
-    fun needsResume(threadId: String): Boolean = threadId !in ids
+    fun needsResume(threadId: String): Boolean = !models.containsKey(threadId)
 
-    fun markLoaded(threadId: String) {
-        ids += threadId
+    // Both thread/start and thread/resume report the configured model. An empty value
+    // still denotes a loaded thread when an older server omits this field.
+    fun markLoaded(
+        threadId: String,
+        result: JsonObject? = null,
+    ) {
+        models[threadId] = (result?.get("model") as? JsonPrimitive)?.contentOrNull.orEmpty()
+    }
+
+    // A successful turn/start override also applies to subsequent turns. Never send a
+    // guessed default to the server just to fill in a reporting label.
+    fun acceptedModel(
+        threadId: String,
+        requested: String?,
+    ): String? {
+        if (!requested.isNullOrBlank()) models.replace(threadId, requested)
+        return requested?.takeIf(String::isNotBlank) ?: models[threadId]?.takeIf(String::isNotBlank)
     }
 }
 
