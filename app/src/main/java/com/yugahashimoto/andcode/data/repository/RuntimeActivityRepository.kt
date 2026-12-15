@@ -277,9 +277,9 @@ class RuntimeActivityRepository(
             if (registry.selected.value === target) {
                 mutableState.update { it.copy(streamError = null) }
             } else {
-                val id = event.completionSessionId() ?: return@collect
-                if (id !in mutableState.value.activeSessionIds) return@collect
-                if (synchronized(activityLock) { sessionTargets[id] != target.id }) return@collect
+                val id = event.sessionIdOrNull() ?: return@collect
+                val owner = synchronized(activityLock) { sessionTargets[id] }
+                if (!event.tracksBackgroundRun(id, owner, target.id, mutableState.value)) return@collect
             }
             if (event.provesRunProgress()) event.sessionIdOrNull()?.let(::recordActivity)
             mutableEvents.emit(event)
@@ -556,10 +556,13 @@ class RuntimeActivityRepository(
      * chat sat on the grey idle dot even while it was plainly working. The chat reports its own
      * runs here so the drawer stays truthful whether or not events are flowing.
      */
-    fun markSessionRunning(sessionId: String) {
+    fun markSessionRunning(
+        sessionId: String,
+        runtimeId: String? = registry.selected.value?.id,
+    ) {
         if (sessionId.isBlank()) return
         synchronized(parentLock) { runtimeIdleSessionIds.remove(sessionId) }
-        registry.selected.value?.id?.let { targetId ->
+        runtimeId?.let { targetId ->
             synchronized(activityLock) { sessionTargets[sessionId] = targetId }
         }
         recordActivity(sessionId)
@@ -938,14 +941,22 @@ class RuntimeActivityRepository(
     }
 }
 
-// Background deltas, connection events and prompts must not enter the selected runtime's UI.
-private fun OpenCodeEvent.completionSessionId(): String? =
-    when (this) {
-        is OpenCodeEvent.SessionIdle -> sessionId
-        is OpenCodeEvent.SessionError -> sessionId
-        is OpenCodeEvent.SessionStatusChanged -> sessionId.takeIf { status == "idle" }
-        else -> null
+// A queued prompt or automatic retry can start another turn while a different runtime is
+// selected. An error clears the owner, so allow busy to reclaim a settled session in that case.
+private fun OpenCodeEvent.tracksBackgroundRun(
+    id: String,
+    owner: String?,
+    targetId: String,
+    state: RuntimeActivityState,
+): Boolean {
+    if (this is OpenCodeEvent.SessionStatusChanged && status == "busy") {
+        return owner == targetId || (owner == null && id in state.settledSessionIds)
     }
+    if (owner != targetId || id !in state.activeSessionIds) return false
+    return this is OpenCodeEvent.SessionIdle ||
+        this is OpenCodeEvent.SessionError ||
+        (this is OpenCodeEvent.SessionStatusChanged && status == "idle")
+}
 
 private fun RuntimeTarget.eventsWithRetry(
     retryDelayMillis: Long,

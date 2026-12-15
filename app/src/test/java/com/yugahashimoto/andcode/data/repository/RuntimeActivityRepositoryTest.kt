@@ -293,13 +293,23 @@ class RuntimeActivityRepositoryTest {
             assertEquals(setOf("second", "other"), repository.state.value.activeSessionIds)
             assertEquals(setOf("first"), repository.state.value.completedSessionIds)
             assertEquals(listOf("first"), completions)
+
+            current.eventFlow.emit(OpenCodeEvent.SessionStatusChanged("first", "busy"))
+            runCurrent()
+            assertEquals(setOf("first", "second", "other"), repository.state.value.activeSessionIds)
+            repository.markSessionRunning("first", current.id)
+            current.eventFlow.emit(OpenCodeEvent.SessionIdle("first"))
+            runCurrent()
+            assertEquals(setOf("second", "other"), repository.state.value.activeSessionIds)
+            assertEquals(listOf("first", "first"), completions)
+
             registry.select(current.id)
             runCurrent()
             assertEquals(1, current.eventCalls)
             current.eventFlow.emit(OpenCodeEvent.SessionIdle("second"))
             runCurrent()
             assertEquals(setOf("other"), repository.state.value.activeSessionIds)
-            assertEquals(listOf("first", "second"), completions)
+            assertEquals(listOf("first", "first", "second"), completions)
         }
 
     @Test
