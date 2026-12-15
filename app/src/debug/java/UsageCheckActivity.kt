@@ -48,6 +48,22 @@ class UsageCheckActivity : ComponentActivity() {
                     check(!resumed.needsResume("legacy") && resumed.acceptedModel("legacy", null) == null)
                     check(resumed.acceptedModel("legacy", "chosen") == "chosen")
                     check(resumed.acceptedModel("legacy", null) == "chosen")
+                    val release = CompletableDeferred<Unit>()
+                    val first = async(start = CoroutineStart.UNDISPATCHED) {
+                        resumed.withTurnLock("legacy") {
+                            release.await()
+                            resumed.acceptedModel("legacy", "first")
+                        }
+                    }
+                    val next = async(start = CoroutineStart.UNDISPATCHED) {
+                        resumed.withTurnLock("legacy") { resumed.acceptedModel("legacy", "next") }
+                    }
+                    check(!next.isCompleted)
+                    resumed.withTurnLock("other") { check(!next.isCompleted) }
+                    release.complete(Unit)
+                    check(first.await() == "first" && next.await() == "next")
+                    check(resumed.acceptedModel("legacy", null) == "next")
+                    Log.i("UsageFixture","Ordered overrides and independent thread passed")
                     count(51200)
                     count(51200)
                     finish()
