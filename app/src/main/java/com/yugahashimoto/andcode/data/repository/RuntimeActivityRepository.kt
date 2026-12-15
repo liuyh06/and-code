@@ -22,6 +22,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -267,48 +268,23 @@ class RuntimeActivityRepository(
     }
 
     private suspend fun streamEvents(target: RuntimeTarget) {
-        flow { emitAll(target.events()) }
-            .retryWhen { error, attempt ->
-                mutableState.update {
-                    it.copy(
-                        streamError = error.message?.takeIf(String::isNotBlank) ?: messages.streamConnectionFailed,
-                    )
-                }
-                if (retryDelayMillis > 0L) {
-                    val backoff =
-                        (retryDelayMillis * (1L shl attempt.toInt().coerceAtMost(4)))
-                            .coerceAtMost(maxRetryDelayMillis)
-                    delay(backoff)
-                }
-                true
+        target.eventsWithRetry(retryDelayMillis, maxRetryDelayMillis) { error ->
+            if (registry.selected.value === target) {
+                val detail = error.message?.takeIf(String::isNotBlank) ?: messages.streamConnectionFailed
+                mutableState.update { it.copy(streamError = detail) }
             }
-            .collect { event ->
-                if (registry.selected.value === target) {
-                    mutableState.update { it.copy(streamError = null) }
-                } else if (!isBackgroundCompletion(target, event)) {
-                    return@collect
-                }
-                if (event.provesRunProgress()) event.sessionIdOrNull()?.let(::recordActivity)
-                mutableEvents.emit(event)
-                handle(target, event)
+        }.collect { event ->
+            if (registry.selected.value === target) {
+                mutableState.update { it.copy(streamError = null) }
+            } else {
+                val id = event.completionSessionId() ?: return@collect
+                if (id !in mutableState.value.activeSessionIds) return@collect
+                if (synchronized(activityLock) { sessionTargets[id] != target.id }) return@collect
             }
-    }
-
-    // Only finish runs we already track for this runtime. In particular, background deltas,
-    // connection events and permission prompts must not enter the selected runtime's UI.
-    private fun isBackgroundCompletion(
-        target: RuntimeTarget,
-        event: OpenCodeEvent,
-    ): Boolean {
-        val sessionId =
-            when (event) {
-                is OpenCodeEvent.SessionIdle -> event.sessionId
-                is OpenCodeEvent.SessionError -> event.sessionId
-                is OpenCodeEvent.SessionStatusChanged -> event.sessionId.takeIf { event.status == "idle" }
-                else -> null
-            } ?: return false
-        if (sessionId !in mutableState.value.activeSessionIds) return false
-        return synchronized(activityLock) { sessionTargets[sessionId] == target.id }
+            if (event.provesRunProgress()) event.sessionIdOrNull()?.let(::recordActivity)
+            mutableEvents.emit(event)
+            handle(target, event)
+        }
     }
 
     /**
@@ -961,3 +937,29 @@ class RuntimeActivityRepository(
         const val RUNTIME_RESTARTED_ERROR_NAME = "RuntimeRestarted"
     }
 }
+
+// Background deltas, connection events and prompts must not enter the selected runtime's UI.
+private fun OpenCodeEvent.completionSessionId(): String? =
+    when (this) {
+        is OpenCodeEvent.SessionIdle -> sessionId
+        is OpenCodeEvent.SessionError -> sessionId
+        is OpenCodeEvent.SessionStatusChanged -> sessionId.takeIf { status == "idle" }
+        else -> null
+    }
+
+private fun RuntimeTarget.eventsWithRetry(
+    retryDelayMillis: Long,
+    maxRetryDelayMillis: Long,
+    onError: (Throwable) -> Unit,
+): Flow<OpenCodeEvent> =
+    flow { emitAll(events()) }
+        .retryWhen { error, attempt ->
+            onError(error)
+            if (retryDelayMillis > 0L) {
+                val backoff =
+                    (retryDelayMillis * (1L shl attempt.toInt().coerceAtMost(4)))
+                        .coerceAtMost(maxRetryDelayMillis)
+                delay(backoff)
+            }
+            true
+        }
