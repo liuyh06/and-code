@@ -330,7 +330,7 @@ class CodexItemParser(
     }
 
     private fun asyncPrompt(question: JsonObject?): QuestionPrompt? {
-        val title = (question?.get("title") as? JsonPrimitive)?.takeIf { it.isString && it.content.isNotBlank() } ?: return null
+        val title = (question?.get(TITLE_KEY) as? JsonPrimitive)?.takeIf { it.isString && it.content.isNotBlank() } ?: return null
         val options =
             when (val values = question?.get("options")) {
                 null, kotlinx.serialization.json.JsonNull -> emptyList()
@@ -480,7 +480,7 @@ class CodexItemParser(
                 agentPath?.let { put("agentPath", JsonPrimitive(it)) }
                 agentName?.let {
                     put("agentName", JsonPrimitive(it))
-                    put("title", JsonPrimitive(it))
+                    put(TITLE_KEY, JsonPrimitive(it))
                 }
                 agentThreadId?.let { put("agentThreadId", JsonPrimitive(it)) }
                 model?.let { put("model", JsonPrimitive(it)) }
@@ -523,7 +523,7 @@ class CodexItemParser(
                 put("status", JsonPrimitive(mapCollabStatus(rawStatus)))
                 collabTool?.let {
                     put("collabTool", JsonPrimitive(it))
-                    put("title", JsonPrimitive(it))
+                    put(TITLE_KEY, JsonPrimitive(it))
                 }
                 rawStatus?.let { put("rawStatus", JsonPrimitive(it)) }
                 if (receivers.isNotEmpty()) {
@@ -670,6 +670,7 @@ class CodexItemParser(
             )
 
         private const val PERMISSIONS_KEY = "permissions"
+        private const val TITLE_KEY = "title"
 
         /**
          * Builds the [PermissionRequest] shown for an `item/permissions/requestApproval` request
