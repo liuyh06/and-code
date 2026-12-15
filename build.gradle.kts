@@ -43,3 +43,9 @@ spotless {
         ktlint("1.2.1")
     }
 }
+
+allprojects {
+    tasks.matching { it.name == "testGithubDebugUnitTest" }.configureEach {
+        dependsOn(rootProject.tasks.named("spotlessCheck"), rootProject.tasks.named("detekt"))
+    }
+}
