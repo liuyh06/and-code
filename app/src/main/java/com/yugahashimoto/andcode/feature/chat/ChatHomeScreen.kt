@@ -171,6 +171,7 @@ import com.yugahashimoto.andcode.feature.browser.PreviewUiState
 import com.yugahashimoto.andcode.feature.workspace.GitHubAutoAttachChips
 import com.yugahashimoto.andcode.feature.workspace.GitHubReference
 import com.yugahashimoto.andcode.feature.workspace.WorkspaceFolders
+import com.yugahashimoto.andcode.runtime.LocalAgent
 import com.yugahashimoto.andcode.runtime.PermissionResponse
 import com.yugahashimoto.andcode.runtime.RuntimeTarget
 import com.yugahashimoto.andcode.runtime.SubscriptionRateLimit
@@ -935,6 +936,7 @@ fun ChatHomeScreen(
                     )
                 }
                 val hasContent = quote != null || input.isNotBlank() || state.attachments.isNotEmpty()
+                val selectedModel = providers.firstOrNull { it.id == selectedProviderId }?.models?.get(selectedModelId)
                 ChatComposer(
                     hasContent = hasContent,
                     inputValue = inputValue,
@@ -964,13 +966,7 @@ fun ChatHomeScreen(
                     onMic = onMic,
                     isListening = state.isListening,
                     isSpeechProcessing = state.isSpeechProcessing,
-                    modelLabel =
-                        providers
-                            .firstOrNull { it.id == selectedProviderId }
-                            ?.models?.get(selectedModelId)
-                            ?.name
-                            ?: selectedModelId
-                            ?: stringResource(R.string.chat_model_short_default),
+                    modelLabel = selectedModel?.name ?: selectedModelId ?: stringResource(R.string.chat_model_short_default),
                     onModelChipClick = {
                         onRefreshCatalog()
                         showModelPicker = true
@@ -980,11 +976,9 @@ fun ChatHomeScreen(
                     onSelectAgent = onSelectAgent,
                     onRefreshAgents = onRefreshAgents,
                     agentsLoading = agentsLoading,
-                    thinkingOptions =
-                        providers
-                            .firstOrNull { it.id == selectedProviderId }
-                            ?.models?.get(selectedModelId)
-                            ?.variants?.keys?.toList() ?: emptyList(),
+                    isCodex = selectedRuntimeId == LocalAgent.CODEX.targetId,
+                    defaultEffort = selectedModel?.codexDefaultEffort,
+                    thinkingOptions = selectedModel?.variants?.keys?.toList() ?: emptyList(),
                     selectedVariant = state.selectedVariant,
                     onSelectVariant = onSelectVariant,
                     fastModeAvailable = state.fastModeAvailable,
@@ -1010,11 +1004,7 @@ fun ChatHomeScreen(
                     forcesQueue = forcesQueue,
                     enterToSend = enterToSend,
                     contextTokensUsed = state.contextTokensUsed,
-                    contextLimit =
-                        providers
-                            .firstOrNull { it.id == selectedProviderId }
-                            ?.models?.get(selectedModelId)
-                            ?.limit?.context ?: 0L,
+                    contextLimit = selectedModel?.limit?.context ?: 0L,
                     tokensPerSecond = state.connectionQuality?.tokensPerSecond ?: 0.0,
                     showSlashCommands = showSlashCommands,
                     slashCommands = state.slashCommands,
@@ -2240,6 +2230,8 @@ private fun ChatComposer(
     onSelectAgent: (String) -> Unit,
     onRefreshAgents: () -> Unit,
     agentsLoading: Boolean = false,
+    isCodex: Boolean,
+    defaultEffort: String?,
     thinkingOptions: List<String>,
     selectedVariant: String?,
     onSelectVariant: (String?) -> Unit,
@@ -2296,7 +2288,7 @@ private fun ChatComposer(
         // Opening the sheet on an OpenCode runtime whose agents never loaded retries the load, as
         // tapping the old mode chip did.
         // Claude Code and Antigravity show a permission mode there instead of agents.
-        val showsAgents = claudePermissionMode == null && antigravityPermissionMode == null
+        val showsAgents = !isCodex && claudePermissionMode == null && antigravityPermissionMode == null
         if (showsAgents && agents.selectablePrimaryAgents().isEmpty() && !agentsLoading) {
             onRefreshAgents()
         }
@@ -2688,6 +2680,8 @@ private fun ChatComposer(
                     },
                 supportsAutoAccept = supportsPermissions,
                 autoAccept = autoAcceptPermissions,
+                isCodex = isCodex,
+                defaultEffort = defaultEffort,
                 thinkingOptions = thinkingOptions,
                 selectedThinking = selectedVariant,
                 fastModeAvailable = fastModeAvailable,
