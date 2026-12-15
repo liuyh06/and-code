@@ -159,26 +159,21 @@ class UsageRepository(
         target: CodexTarget?,
     ): ChatUsage {
         if (target == null) return ChatUsage(ref, emptyList(), unreadable = true)
-        return try {
-            val turns =
-                target.recordedUsage(ref.session.id).map { row ->
-                    TurnUsage(
-                        time = row.time,
-                        model = row.model?.let { "${CodexModels.PROVIDER_ID}/$it" }.orEmpty(),
-                        input = row.tokens.input,
-                        output = row.tokens.output,
-                        reasoning = row.tokens.reasoning,
-                        cacheRead = row.tokens.cache?.read ?: 0L,
-                        cacheWrite = row.tokens.cache?.write ?: 0L,
-                        cost = null,
-                    )
-                }
-            ChatUsage(ref, turns, untracked = turns.isEmpty())
-        } catch (error: CancellationException) {
-            throw error
-        } catch (error: Exception) {
-            ChatUsage(ref, emptyList(), unreadable = true)
-        }
+        val records = target.recordedUsage(ref.session.id) ?: return ChatUsage(ref, emptyList(), unreadable = true)
+        val turns =
+            records.map { row ->
+                TurnUsage(
+                    time = row.time,
+                    model = row.model?.let { "${CodexModels.PROVIDER_ID}/$it" }.orEmpty(),
+                    input = row.tokens.input,
+                    output = row.tokens.output,
+                    reasoning = row.tokens.reasoning,
+                    cacheRead = row.tokens.cache?.read ?: 0L,
+                    cacheWrite = row.tokens.cache?.write ?: 0L,
+                    cost = null,
+                )
+            }
+        return ChatUsage(ref, turns, untracked = turns.isEmpty())
     }
 
     companion object {

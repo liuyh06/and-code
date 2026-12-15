@@ -65,6 +65,84 @@ import java.io.IOException
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ChatViewModelTest {
+    @Test
+    fun `quoted prompt preserves the question and quotes each selected line`() {
+        assertEquals("> one\n> \n> two\n\nwhy?", quotedPrompt("one\n\ntwo", "why?"))
+        assertEquals("> one", quotedPrompt("one", ""))
+        assertEquals("/help", quotedPrompt(null, "/help"))
+    }
+
+    @Test
+    fun `switching away and reopening Codex keeps progress text when another tool and more deltas arrive`() =
+        runTest(dispatcher) {
+            val backend = FakeBackend()
+            val vm = ChatViewModel(backend, isSessionRunning = { true })
+            advanceUntilIdle()
+            val id = "codex-turn-42"
+            backend.historyMessagesBySession = mapOf("s1" to listOf(sessionAssistantMessage("s1", id, "progress")))
+            vm.openSession("s1")
+            advanceUntilIdle()
+            vm.openSession("s2")
+            advanceUntilIdle()
+            vm.openSession("s1")
+            advanceUntilIdle()
+            backend.events.emit(OpenCodeEvent.MessagePartUpdated(
+                OpenCodePart(id = "cmd", sessionId = "s1", messageId = id, type = "tool", tool = "bash"),
+            ))
+            advanceUntilIdle()
+            assertEquals(listOf("$id-p", "cmd"), vm.uiState.value.messages.single().parts.map { it.id })
+            backend.events.emit(OpenCodeEvent.MessagePartDelta("s1", id, "$id-p", "text", "ss", snapshot = "progress"))
+            backend.events.emit(OpenCodeEvent.MessagePartDelta("s1", id, "next", "text", "done", snapshot = "done"))
+            advanceUntilIdle()
+            val parts = vm.uiState.value.messages.single().parts
+            assertEquals(listOf("progress", "done"), parts.filterIsInstance<ChatPart.Text>().map { it.text })
+            assertEquals(listOf("$id-p", "cmd", "next"), parts.map { it.id })
+        }
+
+    @Test
+    fun `reopening background runs uses each original start time`() =
+        runTest(dispatcher) {
+            val starts = mapOf("a" to 10_000L, "b" to 55_000L)
+            val vm = ChatViewModel(
+                FakeBackend(),
+                now = { 85_000L },
+                isSessionRunning = starts::containsKey,
+                sessionRunStartedAt = starts::get,
+            )
+            advanceUntilIdle()
+            for (id in listOf("a", "b", "idle", "a")) {
+                vm.openSession(id, branchHistory = emptyList())
+                runCurrent()
+                assertEquals(id in starts, vm.uiState.value.isRunning)
+                if (id in starts) assertEquals(starts.getValue(id), vm.uiState.value.runBeganAt)
+            }
+        }
+
+    @Test
+    fun `fork accepts only an assistant reply and never archives the source`() =
+        runTest(dispatcher) {
+            val backend = FakeBackend()
+            val archived = mutableListOf<String>()
+            val vm = ChatViewModel(backend, onEditArchived = { archived.add(it) })
+            advanceUntilIdle()
+            vm.openSession(
+                "source",
+                branchHistory = listOf(
+                    ChatMessage("prompt", isUser = true, parts = listOf(ChatPart.Text(id = "p", text = "Question"))),
+                    ChatMessage("reply", isUser = false, parts = listOf(ChatPart.Text(id = "r", text = "Answer"))),
+                ),
+            )
+            vm.forkSessionAt("prompt")
+            vm.forkSessionAt("missing")
+            advanceUntilIdle()
+            assertEquals(0, backend.createSessionCalls)
+            vm.forkSessionAt("reply")
+            advanceUntilIdle()
+            assertEquals(1, backend.createSessionCalls)
+            assertTrue(archived.isEmpty())
+        }
+
+
     private companion object {
         const val TEXT_FIELD = "text"
     }

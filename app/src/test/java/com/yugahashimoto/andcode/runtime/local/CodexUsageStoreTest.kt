@@ -148,6 +148,7 @@ class CodexUsageStoreTest {
         ledger.writeText("invalid")
         store.record("s", "a", sample(7200))
         assertEquals("invalid", ledger.readText())
+        assertNull(store.readOrNull("s"))
     }
 
     @Test
@@ -156,7 +157,7 @@ class CodexUsageStoreTest {
         store.started("s", "a")
         store.record("s", "a", JsonObject(emptyMap()))
         store.record("s", "a", sample(-1))
-        store.record("s", "other", sample(2400))
+        store.record("s", "wrong-turn", sample(2400))
         assertTrue(store.read("s").isEmpty())
         store.record("s", "a", sample(1200))
         assertEquals(1, store.read("s").size)

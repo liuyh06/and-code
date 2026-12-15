@@ -131,6 +131,21 @@ class CodexTarget(
 
     override suspend fun listSessions(directory: String?): List<OpenCodeSession> = withContext(Dispatchers.IO) { runtime.listSessions() }
 
+    internal suspend fun reconcileIdle(sessionId: String): Boolean =
+        withContext(Dispatchers.IO) { runtime.reconcileIdle(sessionId) }
+
+    internal suspend fun editBranch(
+        sessionId: String,
+        newerUsers: Int,
+        original: String,
+        anchorId: String,
+        cut: CodexCut,
+        directory: String?,
+        title: String?,
+    ): OpenCodeSession = withContext(Dispatchers.IO) {
+        runtime.editBranch(sessionId, newerUsers, original, anchorId, cut, directory ?: "/workspace", title)
+    }
+
     override suspend fun createSession(
         title: String?,
         directory: String?,
@@ -157,18 +172,10 @@ class CodexTarget(
         runtime.usage.updates
             .onSubscription { emit(sessionId) }
             .filter { it == sessionId }
-            .map {
-                try {
-                    recordedUsage(sessionId)
-                } catch (error: java.io.IOException) {
-                    emptyList()
-                } catch (error: IllegalArgumentException) {
-                    emptyList()
-                }
-            }
+            .map { recordedUsage(sessionId).orEmpty() }
 
-    internal suspend fun recordedUsage(sessionId: String): List<CodexTurnUsage> =
-        withContext(Dispatchers.IO) { runtime.usage.read(sessionId) }
+    internal suspend fun recordedUsage(sessionId: String): List<CodexTurnUsage>? =
+        withContext(Dispatchers.IO) { runtime.usage.readOrNull(sessionId) }
 
     // listMessages backfills a chat's whole history into the message store, which keeps every chat
     // in memory: reading it for each listed chat is not something a background scan may cause.
@@ -341,12 +348,6 @@ class CodexTarget(
 
     /** The cached model for [modelId], or for Codex's default model when the turn names none. */
     private fun resolveKnownModel(modelId: String?): OpenCodeModel? = (modelId ?: knownDefaultModelId)?.let(knownModels::get)
-
-    internal suspend fun reconcileIdle(sessionId: String): Boolean =
-        withContext(Dispatchers.IO) {
-            val turnId = runtime.activeTurnId(sessionId) ?: return@withContext false
-            runtime.reconcileIdle(sessionId, turnId)
-        }
 
     override suspend fun abortSession(sessionId: String): Boolean = withContext(Dispatchers.IO) { runtime.abort(sessionId) }
 

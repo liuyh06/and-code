@@ -396,8 +396,13 @@ fun AndCodeApp(
                         backend = selectedRuntime,
                         eventFlow = app.activityRepository.events,
                         onPermissionResolved = app.activityRepository::resolvePermission,
-                        onQuestionResolved = app.notifications::cancelQuestion,
+                        onQuestionResolved = app.activityRepository::resolveQuestion,
                         onSessionCreated = app.catalogRepository::refreshSessionsOnly,
+                        onEditArchived = { id ->
+                            app.messageSearch.forget(id)
+                            app.preferences.setSessionsPinned(setOf(id), false)
+                            app.preferences.forgetRestoredSessions(setOf(id))
+                        },
                         // Only Claude Code carries a system prompt, so the chat view model holds
                         // the choice and hands it here rather than reaching for that agent itself.
                         onApplySystemPrompt = { sessionId, presetId ->
@@ -419,6 +424,7 @@ fun AndCodeApp(
                         // A chat opened while its run is still in flight must look running, or the
                         // next send is treated as idle and interrupts (kills) that run.
                         isSessionRunning = { id -> id in app.activityRepository.state.value.activeSessionIds },
+                        sessionRunStartedAt = { id -> app.activityRepository.state.value.runStartedAt[id] },
                         onSessionAborted = { sessionId ->
                             app.activityRepository.markSessionAborted(sessionId)
                             // Stopping the run answers the "this run has gone quiet" notice.
@@ -1164,8 +1170,11 @@ fun AndCodeApp(
     // Each chat's pull request state, keyed by session id, so drawer rows can badge the chats that
     // opened one without the user having to open them.
     val sessionPullRequests by app.pullRequestStatusRepository.sessionStatuses.collectAsState()
+    val digestRows by app.summaries.rows.collectAsState()
+    val digestOptions by app.summaries.options.collectAsState()
     val recentSessions =
         remember(
+            digestRows, digestOptions,
             allSessions,
             activityState.activeSessionIds,
             activityState.completedSessionIds,
@@ -1184,7 +1193,18 @@ fun AndCodeApp(
                 pullRequestStatuses = sessionPullRequests,
                 projectWorkspaces = workspaceState.workspaces,
                 timeLabel = { relativeTimeLabel(context, it) },
-            )
+            ).map { session ->
+                if (session.runtimeId != app.codexTarget.id) return@map session
+                val row = digestRows[session.id] ?: return@map session
+                val title = if (digestOptions.enabled && digestOptions.titles && !row.locked) row.title else ""
+                val excerpt = if (digestOptions.enabled && digestOptions.descriptions) row.summary else ""
+                session.copy(
+                    title = title.ifBlank { session.title },
+                    excerpt = excerpt.ifBlank { row.preview },
+                    summarizing = row.busy,
+                    summaryFailed = digestOptions.active && row.failed,
+                )
+            }
         }
 
     // The chats the drawer is about to show. Their transcripts are scanned so a badge does not
@@ -1361,6 +1381,7 @@ fun AndCodeApp(
                             },
                             onDeleteSession = { sessionId -> removals.remove(sessionId, RemovalKind.DELETE) },
                             onArchiveSession = { sessionId -> removals.remove(sessionId, RemovalKind.ARCHIVE) },
+                            onSummarize = if (digestOptions.active) app.summaries::request else null,
                             onRenameSession = { sessionId, runtimeId, title ->
                                 voiceScope.launch {
                                     val targets = app.runtimeRegistry.targets.value
@@ -1383,6 +1404,7 @@ fun AndCodeApp(
                                             }
                                         }
                                     if (renamed) {
+                                        if (runtimeId == app.codexTarget.id) app.summaries.lock(sessionId)
                                         app.catalogRepository.refreshSessionsOnly()
                                     } else {
                                         snackbarHostState.showSnackbar(context.getString(R.string.drawer_rename_failed))
@@ -1431,6 +1453,13 @@ fun AndCodeApp(
                                 pendingSearchQuery = query
                                 navController.navigate(ROUTE_SEARCH) { launchSingleTop = true }
                             },
+                            activitySignals = DrawerActivitySignals(
+                                approvals = inboxState.content.approvals.mapTo(mutableSetOf()) { it.chat.sessionId },
+                                questions = activityState.waitingSessionIds,
+                                failures = activityState.failedSessionIds,
+                                startedAt = activityState.runStartedAt,
+                            ),
+                            onMarkActivityRead = { ids -> app.activityRepository.markSessionsRead(ids - inboxState.sendingIds) },
                             inboxWaiting = inboxState.content.needsYou,
                             inboxRunning = inboxState.content.running.size,
                             showImportFromTerminal = preferences.claudeImportTerminalSessionsEnabled,
@@ -1852,6 +1881,11 @@ fun AndCodeApp(
                                 },
                                 onCancelQueuedMessage = chatViewModel::cancelQueuedMessage,
                                 canEditMessages = selectedRuntime?.capabilities?.editMessages == true,
+                                canBranchEdit = selectedRuntime is com.yugahashimoto.andcode.runtime.local.CodexTarget,
+                                onBranchEdit = { id, text ->
+                                    stopVoiceInput()
+                                    chatViewModel.resendCodexEdit(id, text)
+                                },
                                 onEditLastMessage = {
                                     // The edit hands the old prompt to the composer, which a running
                                     // dictation would overwrite.
