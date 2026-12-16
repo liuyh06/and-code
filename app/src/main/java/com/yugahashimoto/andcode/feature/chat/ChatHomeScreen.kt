@@ -763,11 +763,7 @@ fun ChatHomeScreen(
                                     item(key = "retry") { ChatRetryCard(retry = state.retry) }
                                 } else if (state.isRunning && timelineEntries.isNotEmpty()) {
                                     item(key = "processing") {
-                                        Text(
-                                            text = stringResource(R.string.processing),
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        )
+                                        ChatProcessingIndicator(processingStartTime(state.messages))
                                     }
                                 }
                                 items(state.permissions, key = { "permission-${it.id}" }) { permission ->
