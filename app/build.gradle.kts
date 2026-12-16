@@ -145,7 +145,7 @@ android {
     }
 
     defaultConfig {
-        applicationId = "com.yugahashimoto.andcode.verifydebug"
+        applicationId = "com.yugahashimoto.andcode.quiet765"
         minSdk = 26
         targetSdk = 35
         versionCode = 86
