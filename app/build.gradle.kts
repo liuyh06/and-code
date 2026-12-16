@@ -145,11 +145,11 @@ android {
     }
 
     defaultConfig {
-        applicationId = "com.yugahashimoto.andcode.ocrestart769"
+        applicationId = "com.yugahashimoto.andcode.verifydebug"
         minSdk = 26
         targetSdk = 35
-        versionCode = 85
-        versionName = "1.2.54"
+        versionCode = 86
+        versionName = "1.2.55"
         buildConfigField("String", "GITHUB_CLIENT_ID", "\"$githubClientId\"")
         buildConfigField("boolean", "IS_PLAY_DISTRIBUTION", "false")
 
