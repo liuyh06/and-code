@@ -21,8 +21,10 @@ import com.yugahashimoto.andcode.core.api.PromptAttachment
 import com.yugahashimoto.andcode.core.api.PromptRequest
 import com.yugahashimoto.andcode.core.api.ProviderCatalog
 import com.yugahashimoto.andcode.core.api.QuestionRequest
+import com.yugahashimoto.andcode.data.security.InMemorySharedPreferences
 import com.yugahashimoto.andcode.data.settings.Draft
 import com.yugahashimoto.andcode.data.settings.DraftStore
+import com.yugahashimoto.andcode.data.settings.SessionEffortRepository
 import com.yugahashimoto.andcode.runtime.BackendKind
 import com.yugahashimoto.andcode.runtime.LocalAgent
 import com.yugahashimoto.andcode.runtime.OpenCodeBackend
@@ -3241,6 +3243,79 @@ class ChatViewModelTest {
             viewModel.openSession("s2")
             advanceUntilIdle()
             assertEquals("low", viewModel.uiState.value.selectedVariant)
+        }
+
+    @Test
+    fun `a suspended first send keeps its effort while the session saves the newest choice`() =
+        runTest(dispatcher) {
+            val backend = FakeBackend()
+            val store = SessionEffortRepository(InMemorySharedPreferences())
+            val first = ChatViewModel(backend, effortStore = store)
+            advanceUntilIdle()
+            first.selectConfiguration("p", "m", null)
+            first.selectVariant("high")
+            first.sendMessage("initial")
+            first.selectVariant("low")
+            advanceUntilIdle()
+            assertEquals("high", backend.sentPrompts.single().second.variant)
+
+            val reopened = ChatViewModel(backend, effortStore = store)
+            reopened.openSession("s1")
+            advanceUntilIdle()
+            reopened.selectConfiguration("elsewhere", "m", null, fromPreferences = true)
+            assertEquals("low", reopened.uiState.value.selectedVariant)
+            assertEquals("p", reopened.uiState.value.selectedProviderId)
+        }
+
+    @Test
+    fun `a late first send never stores the new chat effort on the old chat`() =
+        runTest(dispatcher) {
+            val backend = FakeBackend()
+            val viewModel = ChatViewModel(backend)
+            advanceUntilIdle()
+            viewModel.selectConfiguration("p", "m", null)
+            viewModel.selectVariant("high")
+            viewModel.sendMessage("first")
+            viewModel.newSession()
+            viewModel.selectVariant("low")
+            advanceUntilIdle()
+
+            assertEquals("high", backend.sentPrompts.single().second.variant)
+            assertEquals("low", viewModel.uiState.value.selectedVariant)
+            viewModel.openSession("s1")
+            advanceUntilIdle()
+            assertEquals("high", viewModel.uiState.value.selectedVariant)
+        }
+
+    @Test
+    fun `switching models discards only this session effort and does not pin an unrelated model`() =
+        runTest(dispatcher) {
+            val viewModel = ChatViewModel(FakeBackend())
+            advanceUntilIdle()
+            viewModel.selectConfiguration("p", "m", null)
+            viewModel.openSession("s1")
+            advanceUntilIdle()
+            viewModel.selectVariant("high")
+            viewModel.selectConfiguration("p", "another", null)
+            viewModel.selectConfiguration("p", "m", null, fromPreferences = true)
+            assertEquals("m", viewModel.uiState.value.selectedModelId)
+            viewModel.openSession("s1")
+            advanceUntilIdle()
+            assertNull(viewModel.uiState.value.selectedVariant)
+        }
+
+    @Test
+    fun `late history cannot overwrite a selection made while it loaded`() =
+        runTest(dispatcher) {
+            val backend = FakeBackend()
+            backend.historyMessages = historyWithModel("old", "previous")
+            val viewModel = ChatViewModel(backend)
+            advanceUntilIdle()
+            viewModel.openSession("s1")
+            viewModel.selectVariant("high", "current", "model")
+            advanceUntilIdle()
+            assertEquals("current", viewModel.uiState.value.selectedProviderId)
+            assertEquals("high", viewModel.uiState.value.selectedVariant)
         }
 
     @Test

@@ -33,12 +33,15 @@ import com.yugahashimoto.andcode.core.diagnostics.inspectRun
 import com.yugahashimoto.andcode.core.diagnostics.provesRunProgress
 import com.yugahashimoto.andcode.core.util.safeMessage
 import com.yugahashimoto.andcode.data.repository.PullRequestStatusRepository
+import com.yugahashimoto.andcode.data.security.InMemorySharedPreferences
 import com.yugahashimoto.andcode.data.settings.ContinuityAttachment
 import com.yugahashimoto.andcode.data.settings.ContinuityMessage
 import com.yugahashimoto.andcode.data.settings.ContinuityRecord
 import com.yugahashimoto.andcode.data.settings.Draft
 import com.yugahashimoto.andcode.data.settings.DraftStore
 import com.yugahashimoto.andcode.data.settings.SessionContinuityStore
+import com.yugahashimoto.andcode.data.settings.SessionEffort
+import com.yugahashimoto.andcode.data.settings.SessionEffortRepository
 import com.yugahashimoto.andcode.feature.todooverlay.FloatingTodoChatSnapshot
 import com.yugahashimoto.andcode.runtime.LocalAgent
 import com.yugahashimoto.andcode.runtime.OpenCodeBackend
@@ -696,7 +699,7 @@ data class ChatUiState(
     val contextTokensUsed: Long = 0L,
     /** What the open chat has used so far, from its messages; null until read, or when none reported usage. */
     val sessionUsage: SessionUsage? = null,
-    val selectedVariant: String? = null,
+    val effort: SessionEffort? = null,
     /**
      * Whether the selected model offers Codex's fast service tier. Only Codex sets this, and only
      * for a model that lists the tier, so the toggle is hidden everywhere else.
@@ -760,7 +763,9 @@ data class ChatUiState(
     val editDraft: String? = null,
     /** The diff dialog open on a tapped [ChatPart.Patch] card, or null when none is open. */
     val patchDiff: PatchDiffState? = null,
-)
+) {
+    val selectedVariant: String? get() = effort?.variant
+}
 
 /**
  * Conversation carried into a chat after the user switched to another agent mid-session.
@@ -918,6 +923,7 @@ class ChatViewModel(
     private val continuation: ChatContinuation? = null,
     /** Keeps the pre-switch transcript attached to the session created on the new agent. */
     private val continuityStore: SessionContinuityStore? = null,
+    private val effortStore: SessionEffortRepository = SessionEffortRepository(InMemorySharedPreferences()),
 ) : ViewModel() {
     /** [workspaceAttachmentNoteTemplate] split around its placeholder, or null when it has none. */
     private val workspaceNoteAffixes: Pair<String, String>? = workspaceNoteAffixesFor(workspaceAttachmentNoteTemplate)
@@ -1299,6 +1305,7 @@ class ChatViewModel(
      * selection with that chat's transcript model, so a new chat goes back to this one (#661).
      */
     private var preferredConfiguration: ModelConfiguration? = null
+    private var selectionRevision = 0L
 
     private data class ModelConfiguration(
         val providerId: String?,
@@ -1318,10 +1325,23 @@ class ChatViewModel(
         fastServiceTier: String? = null,
         fastByDefault: Boolean = false,
         fastDescription: String? = null,
+        fromPreferences: Boolean = false,
     ) {
         val preferred =
             ModelConfiguration(providerId, modelId, agentId, contextLimit, fastServiceTier, fastByDefault, fastDescription)
         preferredConfiguration = preferred
+        val state = _uiState.value
+        // A catalogue refresh replays the global preference. It must not replace a restored
+        // session model (or the fallback model the user just picked an effort for).
+        val changed = providerId != state.selectedProviderId || modelId != state.selectedModelId
+        if (fromPreferences && changed && state.effort != null) {
+            _uiState.update { it.copy(selectedAgentId = agentId) }
+            return
+        }
+        if (!fromPreferences) {
+            selectionRevision++
+            if (changed && !state.isReadOnly) clearSessionEffort(state.sessionId)
+        }
         applyConfiguration(preferred)
     }
 
@@ -1339,12 +1359,7 @@ class ChatViewModel(
                 selectedProviderId = providerId,
                 selectedModelId = modelId,
                 selectedAgentId = agentId,
-                // A reasoning-effort variant belongs to the model that offered it, not to the chat
-                // session, so carrying it across a model switch can silently apply an effort the new
-                // model never listed - AntigravityModels.cliArgs in particular reads a leftover
-                // variant straight off whatever provider set it last, for any model whose id has no
-                // effort baked in.
-                selectedVariant = if (modelChanged) null else it.selectedVariant,
+                effort = if (modelChanged) null else it.effort,
                 fastModeDescription = fastDescription,
             )
         }
@@ -1416,8 +1431,29 @@ class ChatViewModel(
         draftRepo?.clear(sessionId)
     }
 
-    fun selectVariant(variant: String?) {
-        _uiState.update { it.copy(selectedVariant = variant) }
+    fun selectVariant(
+        variant: String?,
+        providerId: String? = _uiState.value.selectedProviderId,
+        modelId: String? = _uiState.value.selectedModelId,
+    ) {
+        val state = _uiState.value
+        if (state.isReadOnly || providerId == null || modelId == null) return
+        selectionRevision++
+        val effort = SessionEffort(providerId, modelId, variant)
+        // The composer may be showing a catalogue fallback before a preference has been saved.
+        _uiState.update { it.copy(selectedProviderId = providerId, selectedModelId = modelId, effort = effort) }
+        state.sessionId?.let { saveEffort(it, effort) }
+    }
+
+    private fun clearSessionEffort(sessionId: String?) {
+        if (backend != null && sessionId != null) effortStore.clear(backend.id, sessionId)
+    }
+
+    private fun saveEffort(
+        sessionId: String,
+        effort: SessionEffort,
+    ) {
+        backend?.let { effortStore.save(it.id, sessionId, effort) }
     }
 
     fun addAttachment(attachment: PromptAttachment) {
@@ -1574,9 +1610,11 @@ class ChatViewModel(
         // Prompts queued for this chat (their bubbles are not persisted yet) must be back on screen
         // when it is reopened, and prompts queued for another chat must not leak into it.
         val queuedBubbles = queuedUserMessages(sessionId)
+        val saved = effortStore.load(currentBackend.id, sessionId)
         _uiState.update {
             it.copy(
                 sessionId = sessionId,
+                effort = saved?.takeIf { choice -> choice.matches(it.selectedProviderId, it.selectedModelId) },
                 sessionTitle = title,
                 parentSession = parent,
                 isReadOnly = readOnly,
@@ -1603,7 +1641,7 @@ class ChatViewModel(
         // Snapshotted before the load so a drain below (which removes the prompt from the queue)
         // cannot make the in-flight reload drop the bubble it had already drawn.
         val retainedQueuedTexts = heldQueuedTexts(sessionId)
-        loadSessionHistory(currentBackend, sessionId, retainedQueuedTexts, readOnly)
+        loadSessionHistory(currentBackend, sessionId, retainedQueuedTexts, readOnly, saved)
     }
 
     /**
@@ -1615,17 +1653,19 @@ class ChatViewModel(
         sessionId: String,
         retainedQueuedTexts: Set<String>,
         readOnly: Boolean,
+        saved: SessionEffort?,
     ) {
+        val generation = _uiState.value.chatGeneration
+        val revision = selectionRevision
         viewModelScope.launch {
             runCatching {
                 withTimeoutOrNull(HISTORY_LOAD_TIMEOUT_MS) { currentBackend.listMessages(sessionId) }
                     ?: throw IllegalStateException(historyLoadTimeoutMessage)
             }
                 .onSuccess { messages ->
-                    if (_uiState.value.sessionId != sessionId) return@onSuccess
-                    val selectedModel =
-                        messages.asReversed()
-                            .firstNotNullOfOrNull { it.info.model }
+                    if (_uiState.value.chatGeneration != generation || _uiState.value.sessionId != sessionId) return@onSuccess
+                    val selectedModel = messages.asReversed().firstNotNullOfOrNull { it.info.model }
+                    val restore = revision == selectionRevision
                     val reloaded = messages.mapNotNull(::toUiMessage).map(::restoreCodexStream)
                     // Restored bubbles of prompts recorded meanwhile are left out of the merge.
                     pruneUndeliveredRecordedIn(sessionId, reloaded)
@@ -1636,6 +1676,8 @@ class ChatViewModel(
                         // out of the merge, where they could be taken for an earlier message with the
                         // same text (or an earlier image), and go after it: they were sent last.
                         val (stillWaiting, restored) = it.messages.partition { message -> message.id in retainedSentIds }
+                        val provider = selectedModel?.providerId ?: saved?.providerId ?: it.selectedProviderId
+                        val model = selectedModel?.modelId ?: saved?.modelId ?: it.selectedModelId
                         it.copy(
                             isLoadingHistory = false,
                             historyLoadFailed = false,
@@ -1649,8 +1691,9 @@ class ChatViewModel(
                                             id.startsWith(CODEX_TURN_PREFIX) || id in liveReplyIds
                                         },
                                 ) + stillWaiting,
-                            selectedProviderId = selectedModel?.providerId ?: it.selectedProviderId,
-                            selectedModelId = selectedModel?.modelId ?: it.selectedModelId,
+                            selectedProviderId = if (restore) provider else it.selectedProviderId,
+                            selectedModelId = if (restore) model else it.selectedModelId,
+                            effort = if (restore) saved?.takeIf { choice -> choice.matches(provider, model) } else it.effort,
                         )
                     }
                     // A transcript can name a model its provider no longer offers.
@@ -1673,7 +1716,7 @@ class ChatViewModel(
                     if (error is CancellationException) throw error
                     // A load that fails after the user switched chats must not clear the new
                     // chat's spinner or show the old chat's error there (#652).
-                    if (_uiState.value.sessionId != sessionId) return@onFailure
+                    if (_uiState.value.chatGeneration != generation || _uiState.value.sessionId != sessionId) return@onFailure
                     _uiState.update {
                         it.copy(
                             isLoadingHistory = false,
@@ -1705,6 +1748,11 @@ class ChatViewModel(
     fun revalidateModelSelection() {
         val state = _uiState.value
         val catalogue = runtimeCatalogue() ?: return
+        val validated = state.effort?.validated(backend?.id, catalogue)
+        if (validated != null && validated != state.effort) {
+            _uiState.update { it.copy(effort = validated) }
+            state.sessionId?.let { saveEffort(it, validated) }
+        }
         val corrected =
             selectionAfterCatalogueValidation(
                 selection = ModelSelection(state.selectedProviderId, state.selectedModelId),
@@ -1717,6 +1765,7 @@ class ChatViewModel(
                 .firstOrNull { it.id == corrected.providerId }
                 ?.models
                 ?.get(corrected.modelId)
+        if (!state.isReadOnly) clearSessionEffort(state.sessionId)
         // Through applyConfiguration so the old model's reasoning variant and context limit go too.
         // Not through selectConfiguration: a correction for this chat is not the user's own pick.
         applyConfiguration(
@@ -1934,6 +1983,7 @@ class ChatViewModel(
                 draftSystemPrompt = null,
                 sessionUsage = null,
                 sessionId = null,
+                effort = null,
                 sessionTitle = "",
                 parentSession = null,
                 isReadOnly = false,
@@ -2011,6 +2061,7 @@ class ChatViewModel(
                 draftSystemPrompt = null,
                 sessionUsage = null,
                 sessionId = null,
+                effort = null,
                 sessionTitle = continuationTitle.orEmpty(),
                 parentSession = null,
                 isReadOnly = false,
@@ -2543,6 +2594,7 @@ class ChatViewModel(
         draftGeneration: Long,
     ) {
         if (_uiState.value.chatGeneration == draftGeneration) {
+            _uiState.value.effort?.let { saveEffort(session.id, it) }
             applyDraftSystemPrompt(session.id, draftGeneration)
             _uiState.update {
                 it.copy(
@@ -3011,6 +3063,7 @@ class ChatViewModel(
         val sourceLabelSnapshot = continuationSourceLabel
         val continuationEpochSnapshot = continuationEpoch
         val handoffContextSnapshot = takePendingHandoffContext()
+        val request = promptRequest(state, prompt, handoffContextSnapshot)
         launchTurn {
             // Captured once the target session is known so onFailure below can tell whether the
             // failure still concerns the chat currently on screen.
@@ -3032,6 +3085,10 @@ class ChatViewModel(
                 val targetSessionId = prepared.sessionId
                 capturedSessionId = targetSessionId
                 if (prepared.created) {
+                    // attachCreatedSession saves the live draft if it is still on screen.
+                    if (_uiState.value.chatGeneration != draftGeneration) {
+                        state.effort?.let { saveEffort(targetSessionId, it) }
+                    }
                     trackOutgoingPrompt(targetSessionId, bubbleId, target, interrupting)
                 }
                 if (existingSessionId != null && shouldSummarizeBeforePrompt()) {
@@ -3047,7 +3104,7 @@ class ChatViewModel(
                 }
                 if (interrupting) interruptRunningTurn(currentBackend, targetSessionId)
                 if (continuationEpoch != continuationEpochSnapshot) return@runCatching
-                sendPromptRequest(currentBackend, targetSessionId, prompt, handoffContextSnapshot)
+                currentBackend.sendMessage(targetSessionId, request)
                 handoffContextSent = true
                 if (handoffContextSnapshot != null) markContinuationDelivered(targetSessionId)
                 if (continuationEpoch != continuationEpochSnapshot) return@runCatching
@@ -3072,32 +3129,21 @@ class ChatViewModel(
         }
     }
 
-    /**
-     * Sends [prompt] with the in-session handoff block captured when this send started.
-     */
-    private suspend fun sendPromptRequest(
-        currentBackend: OpenCodeBackend,
-        targetSessionId: String,
+    /** Freeze the active chat's choices at dispatch, before session creation or summarization can suspend. */
+    private fun promptRequest(
+        state: ChatUiState,
         prompt: QueuedPrompt,
         handoffContext: String?,
-    ) {
-        // Read once, so the attachment check and the request name the same model even if the
-        // picker changed while the session was being created or summarised.
-        val requestProviderId = _uiState.value.selectedProviderId
-        val requestModelId = _uiState.value.selectedModelId
-        currentBackend.sendMessage(
-            targetSessionId,
-            PromptRequest(
-                text = handoffContext?.let { appendHandoffContext(it, prompt.text) } ?: prompt.text,
-                providerId = requestProviderId,
-                modelId = requestModelId,
-                agent = _uiState.value.selectedAgentId,
-                variant = _uiState.value.selectedVariant,
-                attachments = requestAttachments(prompt.attachments, requestProviderId, requestModelId),
-                serviceTier = serviceTierForPrompt(),
-            ),
+    ): PromptRequest =
+        PromptRequest(
+            text = handoffContext?.let { appendHandoffContext(it, prompt.text) } ?: prompt.text,
+            providerId = state.selectedProviderId,
+            modelId = state.selectedModelId,
+            agent = state.selectedAgentId,
+            variant = state.selectedVariant,
+            attachments = requestAttachments(prompt.attachments, state.selectedProviderId, state.selectedModelId),
+            serviceTier = serviceTierForPrompt(),
         )
-    }
 
     private suspend fun pollSentMessage(
         currentBackend: OpenCodeBackend,
