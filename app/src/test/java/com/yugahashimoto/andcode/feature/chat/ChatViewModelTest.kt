@@ -20,10 +20,12 @@ import com.yugahashimoto.andcode.core.api.PermissionRequest
 import com.yugahashimoto.andcode.core.api.PromptAttachment
 import com.yugahashimoto.andcode.core.api.PromptRequest
 import com.yugahashimoto.andcode.core.api.ProviderCatalog
+import com.yugahashimoto.andcode.core.api.QuestionPrompt
 import com.yugahashimoto.andcode.core.api.QuestionRequest
 import com.yugahashimoto.andcode.data.security.InMemorySharedPreferences
 import com.yugahashimoto.andcode.data.settings.Draft
 import com.yugahashimoto.andcode.data.settings.DraftStore
+import com.yugahashimoto.andcode.data.settings.SessionEffort
 import com.yugahashimoto.andcode.data.settings.SessionEffortRepository
 import com.yugahashimoto.andcode.runtime.BackendKind
 import com.yugahashimoto.andcode.runtime.LocalAgent
@@ -632,12 +634,34 @@ class ChatViewModelTest {
     }
 
     @Test
+    fun `retained chat checks the latest auto accept preference and drops dead requests on restart`() =
+        runTest(dispatcher) {
+            val backend = FakeBackend()
+            val cancelled = mutableListOf<String>()
+            var enabled = true
+            val viewModel = ChatViewModel(backend, shouldAutoAccept = { enabled }, onQuestionResolved = { cancelled.add(it) })
+            viewModel.openSession("s1")
+            advanceUntilIdle()
+            enabled = false
+            backend.events.emit(OpenCodeEvent.PermissionAsked(PermissionRequest("p", "s1", "bash")))
+            backend.events.emit(OpenCodeEvent.QuestionAsked(QuestionRequest("q", "s1", listOf(QuestionPrompt("Continue?")))))
+            advanceUntilIdle()
+            assertTrue(backend.permissionResponses.isEmpty())
+            assertEquals("p", viewModel.uiState.value.permissions.single().id)
+            assertEquals("q", viewModel.uiState.value.pendingQuestions.single().request.id)
+            backend.events.emit(OpenCodeEvent.SessionError("s1", "Interrupted", "RuntimeRestarted"))
+            advanceUntilIdle()
+            assertEquals(listOf("q"), cancelled)
+            assertTrue(viewModel.uiState.value.permissions.isEmpty())
+            assertTrue(viewModel.uiState.value.pendingQuestions.isEmpty())
+        }
+
+    @Test
     fun `auto accept approves permissions without showing card`() =
         runTest(dispatcher) {
             val backend = FakeBackend()
-            val viewModel = ChatViewModel(backend)
+            val viewModel = ChatViewModel(backend, shouldAutoAccept = { true })
             advanceUntilIdle()
-            viewModel.setAutoAcceptPermissions(true)
             viewModel.sendMessage("Check git")
             advanceUntilIdle()
 
@@ -661,9 +685,8 @@ class ChatViewModelTest {
     fun `auto accept approves subagent permissions from a different session`() =
         runTest(dispatcher) {
             val backend = FakeBackend()
-            val viewModel = ChatViewModel(backend)
+            val viewModel = ChatViewModel(backend, shouldAutoAccept = { true })
             advanceUntilIdle()
-            viewModel.setAutoAcceptPermissions(true)
             viewModel.sendMessage("Delegate work")
             advanceUntilIdle()
 
@@ -872,6 +895,50 @@ class ChatViewModelTest {
         }
 
     /**
+     * A runtime can stamp `time.completed` on a reply whose tool call is still in flight. The
+     * fallback poll used to take the timestamp alone as the end of the run and free the composer
+     * while the tool kept working.
+     */
+    @Test
+    fun `a fallback poll keeps a completed reply whose tool is still running`() =
+        runTest(dispatcher) {
+            val backend = FakeBackend()
+            val viewModel = ChatViewModel(backend)
+            advanceUntilIdle()
+            viewModel.sendMessage("Hello")
+            runCurrent()
+
+            backend.historyMessages =
+                listOf(
+                    OpenCodeMessage(
+                        info =
+                            OpenCodeMessageInfo(
+                                id = "m-assistant",
+                                sessionId = "s1",
+                                role = "assistant",
+                                time = OpenCodeTime(created = 2L, completed = 3L),
+                            ),
+                        parts =
+                            listOf(
+                                OpenCodePart(
+                                    id = "p1",
+                                    sessionId = "s1",
+                                    messageId = "m-assistant",
+                                    type = "tool",
+                                    tool = " ",
+                                    state = mapOf("status" to JsonPrimitive("running")),
+                                ),
+                            ),
+                    ),
+                )
+
+            advanceTimeBy(RESPONSE_POLL_INTERVAL_MS + 1L)
+            runCurrent()
+
+            assertTrue(viewModel.uiState.value.isRunning)
+        }
+
+    /**
      * The reply a runtime persists before its first tool call is an assistant message too. The
      * bounded post-send poll used to take its mere existence as proof the turn was over, so a
      * turn two minutes into a long tool call was dropped on screen: the composer came back, the
@@ -1071,6 +1138,63 @@ class ChatViewModelTest {
             val assistantMessages = viewModel.uiState.value.messages.filterNot { it.isUser }
             assertEquals(1, assistantMessages.size)
             assertEquals("First paragraph.\nSecond paragraph.", assistantMessages.single().text)
+        }
+
+    @Test
+    fun `runtime restart reloads the interrupted tool and stops streaming`() =
+        runTest(dispatcher) {
+            val backend = FakeRuntimeTargetBackend(RuntimeCapabilities(forcesQueue = true))
+            val viewModel = ChatViewModel(backend)
+            advanceUntilIdle()
+            viewModel.sendMessage("Run a command")
+            runCurrent()
+            val tool =
+                OpenCodePart(
+                    id = "tool-1",
+                    sessionId = "s1",
+                    messageId = "m-assistant",
+                    type = "tool",
+                    tool = "bash",
+                    state = mapOf("status" to JsonPrimitive("running")),
+                )
+            backend.events.emit(OpenCodeEvent.MessagePartUpdated(tool))
+            runCurrent()
+            val running = viewModel.uiState.value.messages.single { it.id == tool.messageId }
+            assertTrue(running.isStreaming)
+            assertEquals(ToolStatus.RUNNING, (running.parts.single() as ChatPart.Tool).status)
+
+            backend.scanTranscript =
+                listOf(
+                    OpenCodeMessage(
+                        info = OpenCodeMessageInfo("m-assistant", "s1", "assistant"),
+                        parts = listOf(tool.copy(state = mapOf("status" to JsonPrimitive("error")))),
+                    ),
+                )
+            backend.events.emit(OpenCodeEvent.SessionError("s1", "Interrupted", name = "RuntimeRestarted"))
+            runCurrent()
+            val state = viewModel.uiState.value
+            val settled = state.messages.single { it.id == tool.messageId }
+            assertFalse(state.isRunning)
+            assertFalse(settled.isStreaming)
+            assertEquals(ToolStatus.ERROR, (settled.parts.single() as ChatPart.Tool).status)
+            assertEquals("Interrupted", state.error)
+        }
+
+    @Test
+    fun `runtime restart leaves queued prompts unsent`() =
+        runTest(dispatcher) {
+            val backend = FakeRuntimeTargetBackend(RuntimeCapabilities(forcesQueue = true))
+            val viewModel = ChatViewModel(backend)
+            advanceUntilIdle()
+            viewModel.sendMessage("first")
+            advanceUntilIdle()
+            viewModel.sendMessage(queuedPromptText)
+            advanceUntilIdle()
+            backend.events.emit(OpenCodeEvent.SessionError("s1", "Interrupted", name = "RuntimeRestarted"))
+            advanceUntilIdle()
+            assertFalse(viewModel.uiState.value.isRunning)
+            assertEquals(listOf(queuedPromptText), viewModel.uiState.value.queuedMessages.map { it.text })
+            assertEquals(1, backend.sentPrompts.size)
         }
 
     @Test
@@ -1340,6 +1464,25 @@ class ChatViewModelTest {
             assertTrue(parts[0] is ChatPart.Reasoning)
             assertTrue(parts[1] is ChatPart.Tool)
             assertTrue(parts[2] is ChatPart.Text)
+        }
+
+    @Test
+    fun `reopening a chat restores only its still pending approvals`() =
+        runTest(dispatcher) {
+            val request = PermissionRequest("p1", "s1", "bash")
+            val pending = mutableListOf(request)
+            val viewModel = ChatViewModel(FakeBackend(), pendingPermissions = { id -> pending.filter { it.sessionId == id } })
+            advanceUntilIdle()
+            viewModel.openSession("s1")
+            advanceUntilIdle()
+            assertEquals(listOf(request), viewModel.uiState.value.permissions)
+            viewModel.openSession("s2")
+            advanceUntilIdle()
+            assertTrue(viewModel.uiState.value.permissions.isEmpty())
+            pending.clear()
+            viewModel.openSession("s1")
+            advanceUntilIdle()
+            assertTrue(viewModel.uiState.value.permissions.isEmpty())
         }
 
     @Test
@@ -2658,7 +2801,8 @@ class ChatViewModelTest {
     fun `messages queued offline are sent one turn at a time`() =
         runTest(dispatcher) {
             val backend = FakeRuntimeTargetBackend(RuntimeCapabilities(abortsBeforeInterrupt = true))
-            val viewModel = ChatViewModel(backend, backend.events)
+            var clock = 1_000L
+            val viewModel = ChatViewModel(backend, backend.events, now = { clock })
 
             // Sent before the first health check lands, so the chat is still offline and holds them.
             viewModel.sendMessage("first")
@@ -2667,17 +2811,24 @@ class ChatViewModelTest {
             advanceUntilIdle()
             assertEquals(emptyList<String>(), backend.calls)
 
+            assertNull(processingStartTime(viewModel.uiState.value.messages))
+            clock += 600_000L
             backend.events.tryEmit(OpenCodeEvent.ServerConnected)
             advanceUntilIdle()
             assertEquals(listOf(firstPromptCall), backend.calls)
 
+            assertEquals(clock, viewModel.uiState.value.processingStartTime())
+            clock += 45_000L
             backend.events.tryEmit(OpenCodeEvent.SessionIdle("s1"))
             advanceUntilIdle()
             assertEquals(listOf(firstPromptCall, secondPromptCall), backend.calls)
 
+            assertEquals(clock, viewModel.uiState.value.processingStartTime())
+            clock += 45_000L
             backend.events.tryEmit(OpenCodeEvent.SessionIdle("s1"))
             advanceUntilIdle()
             assertEquals(listOf(firstPromptCall, secondPromptCall, "prompt:third"), backend.calls)
+            assertEquals(clock, viewModel.uiState.value.processingStartTime())
         }
 
     /**
@@ -3285,6 +3436,216 @@ class ChatViewModelTest {
             viewModel.openSession("s1")
             advanceUntilIdle()
             assertEquals("high", viewModel.uiState.value.selectedVariant)
+        }
+
+    @Test
+    fun `leaving during creation saves the last edit but sends the original effort`() =
+        runTest(dispatcher) {
+            val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+            val backend = FakeBackend()
+            backend.beforeCreate = { gate.await() }
+            backend.historyMessages = historyWithModel("p", "m")
+            val store = SessionEffortRepository(InMemorySharedPreferences())
+            val vm = ChatViewModel(backend, effortStore = store)
+            advanceUntilIdle()
+            vm.selectVariant("high", "p", "m")
+            vm.sendMessage("first")
+            runCurrent()
+            assertEquals(1, backend.createSessionCalls)
+            vm.selectVariant("medium")
+            vm.selectVariant("low")
+            vm.openSession("other")
+            vm.selectVariant("high", "other", "another")
+            gate.complete(Unit)
+            advanceUntilIdle()
+
+            assertEquals("high", backend.sentPrompts.single().second.variant)
+            assertEquals(SessionEffort("p", "m", "low"), store.load(backend.id, "s1"))
+            assertEquals(SessionEffort("other", "another", "high"), store.load(backend.id, "other"))
+            val reopened = ChatViewModel(backend, effortStore = store)
+            reopened.openSession("s1")
+            advanceUntilIdle()
+            assertEquals("low", reopened.uiState.value.selectedVariant)
+            reopened.sendMessage("second")
+            advanceUntilIdle()
+            assertEquals("low", backend.sentPrompts.last().second.variant)
+        }
+
+    @Test
+    fun `default chosen before leaving a pending draft stays explicit after reopening`() =
+        runTest(dispatcher) {
+            val backend = FakeBackend()
+            val store = SessionEffortRepository(InMemorySharedPreferences())
+            val vm = ChatViewModel(backend, effortStore = store)
+            advanceUntilIdle()
+            vm.selectVariant("high", "p", "m")
+            vm.sendMessage("first")
+            vm.selectVariant(null)
+            vm.newSession()
+            vm.selectVariant("low", "p", "m")
+            advanceUntilIdle()
+            assertEquals("high", backend.sentPrompts.single().second.variant)
+            assertEquals(SessionEffort("p", "m", null), store.load(backend.id, "s1"))
+            vm.openSession("s1")
+            advanceUntilIdle()
+            assertNull(vm.uiState.value.selectedVariant)
+        }
+
+    @Test
+    fun `changing models before leaving a pending draft drops its old effort`() =
+        runTest(dispatcher) {
+            val backend = FakeBackend()
+            val store = SessionEffortRepository(InMemorySharedPreferences())
+            val vm = ChatViewModel(backend, effortStore = store)
+            advanceUntilIdle()
+            vm.selectVariant("high", "p", "m")
+            vm.sendMessage("first")
+            vm.selectConfiguration("p", "another", null)
+            vm.newSession()
+            advanceUntilIdle()
+            assertEquals("m", backend.sentPrompts.single().second.modelId)
+            assertNull(store.load(backend.id, "s1"))
+        }
+
+    @Test
+    fun `an effort chosen for another model survives the old transcript without sending`() =
+        runTest(dispatcher) {
+            val backend = FakeBackend()
+            backend.historyMessages = historyWithModel("old", "previous")
+            val vm = ChatViewModel(backend)
+            vm.openSession("s1")
+            advanceUntilIdle()
+            vm.selectVariant("low", "new", "current")
+            vm.newSession()
+            vm.openSession("s1")
+            advanceUntilIdle()
+            assertEquals(SessionEffort("new", "current", "low"), vm.uiState.value.effort)
+        }
+
+    @Test
+    fun `a null preference correction clears a removed provider and its saved effort`() =
+        runTest(dispatcher) {
+            val backend = FakeBackend()
+            val store = SessionEffortRepository(InMemorySharedPreferences())
+            val vm = ChatViewModel(backend, effortStore = store)
+            vm.openSession("s1")
+            advanceUntilIdle()
+            vm.selectVariant("high", "removed", "m")
+            vm.selectConfiguration(null, null, null, fromPreferences = true)
+            assertNull(store.load(backend.id, "s1"))
+            vm.sendMessage("next")
+            advanceUntilIdle()
+            val request = backend.sentPrompts.single().second
+            assertNull(request.providerId)
+            assertNull(request.modelId)
+            assertNull(request.variant)
+        }
+
+    @Test
+    fun `a disconnected provider in the server cache stays cleared through history and reopen`() =
+        runTest(dispatcher) {
+            val backend = FakeBackend()
+            backend.historyMessages = historyWithModel("removed", "m")
+            val model = OpenCodeModel("m", variants = mapOf("high" to JsonPrimitive("high")))
+            val provider = OpenCodeProvider("removed", models = mapOf("m" to model))
+            var catalogue =
+                RuntimeModelCatalogue(
+                    backend.id,
+                    ProviderCatalog(all = listOf(provider), connected = listOf("removed")),
+                    isRefreshing = false,
+                    preferredProviderId = "removed",
+                    preferredModelId = "m",
+                )
+            val store = SessionEffortRepository(InMemorySharedPreferences())
+            store.save(backend.id, "s1", SessionEffort("removed", "m", "high"))
+            val vm = ChatViewModel(backend, runtimeCatalogue = { catalogue }, effortStore = store)
+            vm.openSession("s1")
+            assertEquals("high", vm.uiState.value.selectedVariant)
+            catalogue = catalogue.copy(availableProviderIds = emptySet())
+            vm.selectConfiguration(null, null, null, fromPreferences = true)
+            assertNull(vm.uiState.value.selectedProviderId)
+            advanceUntilIdle()
+            assertNull(store.load(backend.id, "s1"))
+            vm.newSession()
+            vm.openSession("s1")
+            advanceUntilIdle()
+            assertNull(vm.uiState.value.selectedProviderId)
+            assertNull(vm.uiState.value.selectedVariant)
+        }
+
+    @Test
+    fun `only a settled catalogue from this runtime can replace a removed provider`() =
+        runTest(dispatcher) {
+            val backend = FakeBackend()
+            val provider = OpenCodeProvider("next", models = mapOf("m" to OpenCodeModel("m")))
+            var catalogue =
+                RuntimeModelCatalogue(
+                    "another-runtime",
+                    ProviderCatalog(all = listOf(provider), connected = listOf("next")),
+                    isRefreshing = false,
+                    preferredProviderId = "next",
+                    preferredModelId = "m",
+                )
+            val vm = ChatViewModel(backend, runtimeCatalogue = { catalogue })
+            advanceUntilIdle()
+            vm.selectVariant("high", "removed", "m")
+            vm.selectConfiguration(null, null, null, fromPreferences = true)
+            assertEquals("high", vm.uiState.value.selectedVariant)
+            catalogue = catalogue.copy(runtimeId = backend.id, isRefreshing = true)
+            vm.selectConfiguration(null, null, null, fromPreferences = true)
+            assertEquals("high", vm.uiState.value.selectedVariant)
+            catalogue = catalogue.copy(isRefreshing = false)
+            vm.selectConfiguration("next", "m", null, fromPreferences = true)
+            vm.sendMessage("next")
+            advanceUntilIdle()
+            assertEquals("next", backend.sentPrompts.single().second.providerId)
+            assertNull(backend.sentPrompts.single().second.variant)
+        }
+
+    @Test
+    fun `a command creating a session also saves the latest draft effort`() =
+        runTest(dispatcher) {
+            val backend = FakeBackend()
+            val store = SessionEffortRepository(InMemorySharedPreferences())
+            val vm = ChatViewModel(backend, effortStore = store)
+            advanceUntilIdle()
+            vm.selectVariant("high", "p", "m")
+            vm.sendSlashCommand("changelog", "")
+            vm.selectVariant("low")
+            vm.newSession()
+            advanceUntilIdle()
+            assertEquals(SessionEffort("p", "m", "low"), store.load(backend.id, "s1"))
+        }
+
+    @Test
+    fun `an offline prompt uses the selection at reconnect`() =
+        runTest(dispatcher) {
+            val backend = FakeRuntimeTargetBackend(RuntimeCapabilities(abortsBeforeInterrupt = true))
+            val vm = ChatViewModel(backend, backend.events)
+            vm.selectVariant("high", "p", "m")
+            vm.sendMessage("held")
+            advanceUntilIdle()
+            assertTrue(backend.sentPrompts.isEmpty())
+            vm.selectVariant("low")
+            backend.events.tryEmit(OpenCodeEvent.ServerConnected)
+            advanceUntilIdle()
+            assertEquals("low", backend.sentPrompts.single().second.variant)
+        }
+
+    @Test
+    fun `queued turns take the latest effort when dispatched`() =
+        runTest(dispatcher) {
+            val backend = FakeRuntimeTargetBackend(RuntimeCapabilities(forcesQueue = true))
+            val vm = ChatViewModel(backend)
+            advanceUntilIdle()
+            vm.selectVariant("high", "p", "m")
+            vm.sendMessage("first")
+            advanceUntilIdle()
+            vm.sendMessage("queued")
+            vm.selectVariant("low")
+            backend.events.tryEmit(OpenCodeEvent.SessionIdle("s1"))
+            advanceUntilIdle()
+            assertEquals(listOf("high", "low"), backend.sentPrompts.map { it.second.variant })
         }
 
     @Test
@@ -4025,6 +4386,7 @@ class ChatViewModelTest {
         var createSessionCalls = 0
         var lastCreateDirectory: String? = null
         var historyMessages: List<OpenCodeMessage> = emptyList()
+        var beforeCreate: suspend () -> Unit = {}
         var beforeHistory: suspend () -> Unit = {}
         var historyMessagesBySession: Map<String, List<OpenCodeMessage>> = emptyMap()
         var sessionsById: Map<String, OpenCodeSession> = emptyMap()
@@ -4057,6 +4419,7 @@ class ChatViewModelTest {
         ): OpenCodeSession {
             if (failCreateSession) throw IOException("connection refused")
             createSessionCalls++
+            beforeCreate()
             lastCreateDirectory = directory
             return OpenCodeSession(
                 id = "s1",
@@ -4136,6 +4499,121 @@ class ChatViewModelTest {
             assertEquals(listOf(firstPromptCall, "prompt:add tests", "prompt:include images"), backend.calls)
             assertTrue(backend.sentPrompts.all { it.first == "s1" })
             assertFalse(vm.uiState.value.messages.any { it.steered })
+        }
+
+    @Test
+    fun `remote runs start when observed instead of timing an old prompt`() =
+        runTest(dispatcher) {
+            val backend = FakeRuntimeTargetBackend(RuntimeCapabilities())
+            var clock = 3_600_000L
+            val vm = ChatViewModel(backend, now = { clock })
+            backend.transcript = listOf(sessionUserMessage("s1", "old", "old prompt", 1_000L))
+            vm.openSession("s1")
+            runCurrent()
+            assertFalse(vm.uiState.value.isRunning)
+            backend.events.emit(OpenCodeEvent.SessionStatusChanged("s1", "busy"))
+            runCurrent()
+            assertEquals(clock, vm.uiState.value.processingStartTime())
+            clock += 12_000L
+            backend.events.emit(OpenCodeEvent.SessionStatusChanged("s1", "busy"))
+            backend.events.emit(OpenCodeEvent.MessagePartDelta("s1", "a1", "p1", TEXT_FIELD, "answer"))
+            runCurrent()
+            assertEquals(3_600_000L, vm.uiState.value.processingStartTime())
+
+            backend.events.emit(OpenCodeEvent.SessionIdle("s1"))
+            runCurrent()
+            clock += 60_000L
+            backend.events.emit(OpenCodeEvent.MessagePartDelta("s1", "a2", "p2", TEXT_FIELD, "another"))
+            runCurrent()
+            assertTrue(vm.uiState.value.isRunning)
+            assertEquals(clock, vm.uiState.value.processingStartTime())
+        }
+
+    @Test
+    fun `opening a remote compaction without a new prompt does not time the previous finished turn`() =
+        runTest(dispatcher) {
+            val backend = FakeRuntimeTargetBackend(RuntimeCapabilities())
+            val vm = ChatViewModel(backend, isSessionRunning = { it == "s1" }, now = { 3_600_000L })
+            vm.openSession(otherSessionId)
+            runCurrent()
+            backend.events.emit(OpenCodeEvent.SessionStatusChanged("s1", "busy"))
+            runCurrent()
+            val reply = sessionAssistantMessage("s1", "a1", "Done")
+            backend.transcript =
+                listOf(
+                    sessionUserMessage("s1", "u1", "Old prompt", 1_000L),
+                    reply.copy(info = reply.info.copy(time = OpenCodeTime(created = 2_000L, completed = 3_000L))),
+                )
+            vm.openSession("s1")
+            runCurrent()
+            backend.events.emit(OpenCodeEvent.SessionStatusChanged("s1", "busy"))
+            runCurrent()
+            assertTrue(vm.uiState.value.isRunning)
+            assertEquals(2, vm.uiState.value.messages.size)
+            assertNull(vm.uiState.value.processingStartTime())
+        }
+
+    @Test
+    fun `a background abort without idle expires the saved prompt time`() =
+        runTest(dispatcher) {
+            val backend = FakeRuntimeTargetBackend(RuntimeCapabilities())
+            val vm = ChatViewModel(backend, isSessionRunning = { it == "s1" }, now = { 1_000L })
+            advanceUntilIdle()
+            vm.sendMessage("first")
+            runCurrent()
+            vm.openSession(otherSessionId)
+            runCurrent()
+            backend.events.emit(OpenCodeEvent.SessionError("s1", "Aborted", name = "MessageAbortedError"))
+            backend.events.emit(OpenCodeEvent.SessionStatusChanged("s1", "busy"))
+            runCurrent()
+            backend.transcript = listOf(sessionUserMessage("s1", "u2", "second", 90_000L))
+            vm.openSession("s1")
+            runCurrent()
+            assertEquals(90_000L, vm.uiState.value.processingStartTime())
+        }
+
+    @Test
+    fun `reopening a running chat keeps its original prompt time after a reconciled steer`() =
+        runTest(dispatcher) {
+            val backend = FakeRuntimeTargetBackend(RuntimeCapabilities(supportsSteering = true))
+            val vm = ChatViewModel(backend, initialSendBehavior = steerMode, isSessionRunning = { it == "s1" }, now = { 1_000L })
+            advanceUntilIdle()
+            vm.sendMessage("first")
+            runCurrent()
+            vm.sendMessage("adjust")
+            runCurrent()
+            val history =
+                listOf(
+                    sessionUserMessage("s1", "u1", "first", 1_000L),
+                    sessionUserMessage("s1", "u2", "adjust", 45_000L),
+                )
+            backend.transcript = history
+            backend.events.emit(OpenCodeEvent.ServerConnected)
+            runCurrent()
+            assertTrue(vm.uiState.value.messages.single { it.id == "u2" }.steered)
+            assertEquals(1_000L, vm.uiState.value.processingStartTime())
+
+            backend.transcript = listOf(sessionUserMessage(otherSessionId, "u2", "adjust", 50_000L))
+            vm.openSession(otherSessionId)
+            runCurrent()
+            assertEquals(50_000L, vm.uiState.value.processingStartTime())
+            backend.transcript = history
+            vm.openSession("s1")
+            runCurrent()
+            assertTrue(vm.uiState.value.isRunning)
+            assertTrue(vm.uiState.value.messages.single { it.id == "u2" }.steered)
+            assertEquals(1_000L, vm.uiState.value.processingStartTime())
+
+            // The old turn finishes off screen. By the time we return another client has started
+            // a fresh turn, so the session is still reported as running.
+            vm.openSession(otherSessionId)
+            runCurrent()
+            backend.events.emit(OpenCodeEvent.SessionStatusChanged("s1", "idle"))
+            runCurrent()
+            backend.transcript = history + sessionUserMessage("s1", "u3", "adjust", 90_000L)
+            vm.openSession("s1")
+            runCurrent()
+            assertEquals(90_000L, vm.uiState.value.processingStartTime())
         }
 
     @Test
@@ -4430,6 +4908,10 @@ class ChatViewModelTest {
 
         /** When set, [listMessages] throws this instead of returning [transcript] - simulates the reload itself failing. */
         var listMessagesFailure: Throwable? = null
+
+        var scanTranscript: List<OpenCodeMessage>? = null
+
+        override suspend fun listMessagesForScan(sessionId: String): List<OpenCodeMessage>? = scanTranscript ?: listMessages(sessionId)
 
         override suspend fun listMessages(sessionId: String): List<OpenCodeMessage> {
             listMessagesFailure?.let { throw it }

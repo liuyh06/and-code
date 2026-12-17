@@ -395,6 +395,8 @@ fun AndCodeApp(
     // to stay unread, so this is tracked separately from the chat view model's own session.
     val visibleChatSessionId = remember { mutableStateOf<String?>(null) }
 
+    // A retained chat can drain its queue after the user has selected another runtime.
+    val chatRuntimeId = selectedRuntime?.id
     val chatViewModel: ChatViewModel =
         viewModel(
             key = "chat-${selectedRuntime?.id ?: "none"}",
@@ -403,8 +405,10 @@ fun AndCodeApp(
                     ChatViewModel(
                         backend = selectedRuntime,
                         continuityStore = continuityStore,
+                        eventFlow = app.activityRepository.events.forRuntime(chatRuntimeId),
+                        shouldAutoAccept = { app.preferences.state.value.autoAcceptPermissions },
+                        pendingPermissions = { id -> app.activityRepository.state.value.permissionsFor(chatRuntimeId, id) },
                         effortStore = effortStore,
-                        eventFlow = app.activityRepository.events,
                         onPermissionResolved = app.activityRepository::resolvePermission,
                         onQuestionResolved = app.notifications::cancelQuestion,
                         onSessionCreated = app.catalogRepository::refreshSessionsOnly,
@@ -424,7 +428,14 @@ fun AndCodeApp(
                                 catalog = app.catalogRepository.state.value,
                                 selectedRuntimeId = app.runtimeRegistry.selected.value?.id,
                                 preferences = app.preferences.state.value,
-                            )
+                            )?.let { catalogue ->
+                                val picker = settingsViewModel.state.value
+                                if (picker.chatProviderRuntimeId == catalogue.runtimeId) {
+                                    catalogue.copy(availableProviderIds = picker.providers.mapTo(mutableSetOf()) { it.id })
+                                } else {
+                                    catalogue
+                                }
+                            }
                         },
                         // A chat opened while its run is still in flight must look running, or the
                         // next send is treated as idle and interrupts (kills) that run.
@@ -436,7 +447,7 @@ fun AndCodeApp(
                         },
                         onRunStateChanged = { sessionId, running ->
                             if (running) {
-                                app.activityRepository.markSessionRunning(sessionId)
+                                app.activityRepository.markSessionRunning(sessionId, chatRuntimeId)
                             } else {
                                 // A chat the user is not currently looking at stays unread; the one
                                 // on screen has just been read by definition.
@@ -977,12 +988,15 @@ fun AndCodeApp(
 
     LaunchedEffect(
         chatViewModel,
+        runtimeCatalogState.runtime?.id,
         preferences.providerId,
         preferences.modelId,
         preferences.agentId,
         settingsState.providers,
+        settingsState.chatProviderRuntimeId,
         settingsState.agents,
     ) {
+        if (runtimeCatalogState.runtime?.id != chatRuntimeId) return@LaunchedEffect
         configureChatModel(preferences.providerId, preferences.modelId, fromPreferences = true)
     }
 
@@ -993,6 +1007,8 @@ fun AndCodeApp(
         runtimeCatalogState.runtime?.id,
         runtimeCatalogState.isRefreshing,
         runtimeCatalogState.providers,
+        settingsState.chatProviderRuntimeId,
+        settingsState.providers,
         chatState.selectedProviderId,
         chatState.selectedModelId,
     ) {
@@ -1014,10 +1030,6 @@ fun AndCodeApp(
     val fallbackModelId =
         preferences.modelId?.takeIf { activeProvider?.models?.containsKey(it) == true }
             ?: settingsState.providers.firstOrNull { it.id == fallbackProviderId }?.models?.keys?.firstOrNull()
-
-    LaunchedEffect(preferences.autoAcceptPermissions) {
-        chatViewModel.setAutoAcceptPermissions(preferences.autoAcceptPermissions)
-    }
 
     LaunchedEffect(
         selectedRuntime?.id,
@@ -1943,6 +1955,7 @@ fun AndCodeApp(
                                 onPermission = chatViewModel::respondToPermission,
                                 onAbort = chatViewModel::abort,
                                 onRecheckStall = chatViewModel::checkForStall,
+                                quietDurationMs = chatViewModel::quietDurationMs,
                                 onRetryReconnect = chatViewModel::retryReconnect,
                                 onRetryHistoryLoad = chatViewModel::retryHistoryLoad,
                                 rateLimit = activeRateLimit,

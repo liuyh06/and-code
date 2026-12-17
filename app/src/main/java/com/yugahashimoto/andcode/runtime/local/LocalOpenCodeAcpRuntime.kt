@@ -260,8 +260,7 @@ class LocalOpenCodeAcpRuntime(
             if (activeTurns.remove(sessionId, turn)) {
                 turn.job.cancel()
                 settleInterruptedTurn(sessionId, turn.liveMessage, clearTranslator = true)
-                events.tryEmit(OpenCodeEvent.SessionIdle(sessionId))
-                events.tryEmit(OpenCodeEvent.SessionStatusChanged(sessionId = sessionId, status = STATUS_IDLE))
+                events.tryEmit(runtimeRestarted(sessionId))
             }
         }
         refreshForegroundNeed()
@@ -358,17 +357,14 @@ class LocalOpenCodeAcpRuntime(
             if (activeTurns.remove(sessionId, turn)) {
                 turn.job.cancel()
                 settleInterruptedTurn(sessionId, turn.liveMessage, clearTranslator = true)
-                events.tryEmit(
-                    OpenCodeEvent.SessionError(
-                        sessionId = sessionId,
-                        message = cause?.message ?: "Local OpenCode ACP process exited",
-                    ),
-                )
-                events.tryEmit(OpenCodeEvent.SessionIdle(sessionId))
-                events.tryEmit(OpenCodeEvent.SessionStatusChanged(sessionId = sessionId, status = STATUS_IDLE))
+                events.tryEmit(runtimeRestarted(sessionId))
             }
         }
         refreshForegroundNeed()
+    }
+
+    private fun expirePendingRequests(sessionId: String) {
+        translator.clearPendingForSession(sessionId).forEach { events.tryEmit(it) }
     }
 
     private fun settleInterruptedTurn(
@@ -382,7 +378,7 @@ class LocalOpenCodeAcpRuntime(
         }
         if (clearTranslator) {
             messageStore.settleRunningTools(sessionId, "Local OpenCode ACP process exited")
-            translator.clearPendingForSession(sessionId)
+            expirePendingRequests(sessionId)
         }
     }
 
@@ -884,6 +880,7 @@ class LocalOpenCodeAcpRuntime(
             }
             if (ownsTurn) {
                 if (response.stopReason == STOP_REASON_CANCELLED) {
+                    expirePendingRequests(sessionId)
                     events.tryEmit(
                         OpenCodeEvent.SessionError(
                             sessionId = sessionId,
@@ -905,7 +902,16 @@ class LocalOpenCodeAcpRuntime(
                 }
                 throw error
             }
-            handlePromptTurnError(sessionId, turnId, liveMessage, error)
+            // EOF fails pending requests before the reader's completion callback can claim the turn.
+            if (client.isClosed) {
+                val turn = activeTurns[sessionId]
+                if (turn != null && turn.turnId == turnId && activeTurns.remove(sessionId, turn)) {
+                    settleInterruptedTurn(sessionId, liveMessage, clearTranslator = true)
+                    events.tryEmit(runtimeRestarted(sessionId))
+                }
+            } else {
+                handlePromptTurnError(sessionId, turnId, liveMessage, error)
+            }
         } finally {
             activeTurns[sessionId]
                 ?.takeIf { it.turnId == turnId && it.job === coroutineContext[Job] }
@@ -938,7 +944,7 @@ class LocalOpenCodeAcpRuntime(
             events.tryEmit(OpenCodeEvent.MessageUpdated(failed.info))
         }
         if (ownsTurn) {
-            translator.clearPendingForSession(sessionId)
+            expirePendingRequests(sessionId)
             events.tryEmit(OpenCodeEvent.SessionError(sessionId = sessionId, message = message, name = errorName))
             events.tryEmit(OpenCodeEvent.SessionIdle(sessionId))
             events.tryEmit(OpenCodeEvent.SessionStatusChanged(sessionId = sessionId, status = STATUS_IDLE))
@@ -1355,9 +1361,12 @@ class LocalOpenCodeAcpRuntime(
     ): Boolean =
         withContext(Dispatchers.IO) {
             val rootfs = installedRuntimeProvider()?.rootfs ?: return@withContext false
+            val custom = customProviders?.isCustom(providerId) == true
             // 2.x keeps credentials in its database and reads auth.json only once, when it first
-            // migrates, so a key written there later never reaches it.
-            if (isOpenCodeV2() && !ephemeralHttp.withClient { it.setProviderApiKey(providerId, apiKey) }) {
+            // migrates, so a key written there later never reaches it. A provider defined in
+            // opencode.json has no integration there (the call answers 404); its key goes into
+            // the provider's own options in opencode.json instead.
+            if (isOpenCodeV2() && !custom && !ephemeralHttp.withClient { it.setProviderApiKey(providerId, apiKey) }) {
                 return@withContext false
             }
             providerCredentials?.setCredential(providerId, apiKey)
@@ -1366,6 +1375,7 @@ class LocalOpenCodeAcpRuntime(
             } else {
                 writeAuthEntry(rootfs, providerId, apiKey)
             }
+            if (custom) customProviders?.syncToRuntime(rootfs)
             forgetHttpCatalog()
             stopIfIdle()
             true
@@ -1374,11 +1384,13 @@ class LocalOpenCodeAcpRuntime(
     suspend fun removeProviderAuth(providerId: String): Boolean =
         withContext(Dispatchers.IO) {
             val rootfs = installedRuntimeProvider()?.rootfs ?: return@withContext false
-            if (isOpenCodeV2() && !ephemeralHttp.withClient { it.removeProviderAuth(providerId) }) {
+            val custom = customProviders?.isCustom(providerId) == true
+            if (isOpenCodeV2() && !custom && !ephemeralHttp.withClient { it.removeProviderAuth(providerId) }) {
                 return@withContext false
             }
             providerCredentials?.clearCredential(providerId)
             removeAuthEntry(rootfs, providerId)
+            if (custom) customProviders?.syncToRuntime(rootfs)
             forgetHttpCatalog()
             stopIfIdle()
             true
@@ -1389,7 +1401,9 @@ class LocalOpenCodeAcpRuntime(
             val rootfs = installedRuntimeProvider()?.rootfs ?: return@withContext JsonObject(emptyMap())
             val file = File(rootfs, OPENCODE_CONFIG_PATH)
             if (!file.isFile) return@withContext JsonObject(emptyMap())
-            runCatching { json.parseToJsonElement(file.readText()) }.getOrDefault(JsonObject(emptyMap()))
+            val parsed = runCatching { json.parseToJsonElement(file.readText()) }.getOrDefault(JsonObject(emptyMap()))
+            // Shown as-is on the config screen, so provider keys must not appear in it.
+            (parsed as? JsonObject)?.let(::redactProviderApiKeys) ?: parsed
         }
 
     suspend fun updateConfig(patch: JsonObject): JsonElement =
@@ -1402,11 +1416,12 @@ class LocalOpenCodeAcpRuntime(
                 } else {
                     JsonObject(emptyMap())
                 }
-            val merged = deepMergeJsonObjects(existing, patch)
+            // A config edited from the redacted view carries the placeholder; keep the real key.
+            val merged = deepMergeJsonObjects(existing, dropRedactedProviderApiKeys(patch))
             file.parentFile?.mkdirs()
             file.writeText(json.encodeToString(JsonObject.serializer(), merged) + "\n")
             stopIfIdle()
-            merged
+            redactProviderApiKeys(merged)
         }
 
     suspend fun configProviders(): List<ConfiguredProvider> =
@@ -1571,7 +1586,8 @@ class LocalOpenCodeAcpRuntime(
         requestId: JsonPrimitive,
         params: JsonObject?,
     ) {
-        translator.translatePermissionRequest(requestId, params)?.let { events.tryEmit(it) }
+        // JSON-RPC ids are only unique within one process. Notifications outlive runtime switches.
+        translator.translatePermissionRequest(requestId, params, UUID.randomUUID().toString())?.let { events.tryEmit(it) }
     }
 
     private fun handleElicitationRequest(
@@ -1843,12 +1859,12 @@ class LocalOpenCodeAcpRuntime(
                                 text = part.builder.toString(),
                             )
                         is MutablePart.Tool -> {
+                            // Replay builds completed messages only. A tool left pending by a dead
+                            // process cannot resume here. Active turns use messagesWithLiveAssistant.
                             val normalizedStatus =
                                 when (part.status.lowercase()) {
-                                    "in_progress", "running" -> "running"
                                     STATUS_COMPLETED, "done" -> STATUS_COMPLETED
-                                    "failed", "error", STOP_REASON_CANCELLED -> "error"
-                                    else -> "pending"
+                                    else -> "error"
                                 }
                             val state =
                                 buildMap<String, JsonElement> {
@@ -2163,6 +2179,31 @@ class LocalOpenCodeAcpRuntime(
                 .joinToString("")
                 .trim()
 
+        internal const val REDACTED_API_KEY = "********"
+
+        /** Replaces every `provider.<id>.options.apiKey` with [REDACTED_API_KEY]. */
+        internal fun redactProviderApiKeys(config: JsonObject): JsonObject =
+            config.mapProviderOptions { options ->
+                if (options["apiKey"] is JsonPrimitive) JsonObject(options + ("apiKey" to JsonPrimitive(REDACTED_API_KEY))) else options
+            }
+
+        /** Drops every `provider.<id>.options.apiKey` that is still [REDACTED_API_KEY], so a merge keeps the stored key. */
+        internal fun dropRedactedProviderApiKeys(patch: JsonObject): JsonObject =
+            patch.mapProviderOptions { options ->
+                if ((options["apiKey"] as? JsonPrimitive)?.contentOrNull == REDACTED_API_KEY) JsonObject(options - "apiKey") else options
+            }
+
+        private fun JsonObject.mapProviderOptions(transform: (JsonObject) -> JsonObject): JsonObject {
+            val providers = this["provider"] as? JsonObject ?: return this
+            val updated =
+                providers.mapValues { (_, value) ->
+                    val provider = value as? JsonObject ?: return@mapValues value
+                    val options = provider["options"] as? JsonObject ?: return@mapValues value
+                    JsonObject(provider + ("options" to transform(options)))
+                }
+            return JsonObject(this + ("provider" to JsonObject(updated)))
+        }
+
         internal fun deepMergeJsonObjects(
             base: JsonObject,
             patch: JsonObject,
@@ -2423,3 +2464,6 @@ class JvmAcpProcessHandle(
         onDestroy()
     }
 }
+
+// The manager reports its exit after stop returns. An idle here would complete the turn first.
+private fun runtimeRestarted(sessionId: String) = OpenCodeEvent.SessionError(sessionId, message = null, name = "RuntimeRestarted")
