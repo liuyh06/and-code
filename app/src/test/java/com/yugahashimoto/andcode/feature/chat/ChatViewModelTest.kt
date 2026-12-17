@@ -20,6 +20,7 @@ import com.yugahashimoto.andcode.core.api.PermissionRequest
 import com.yugahashimoto.andcode.core.api.PromptAttachment
 import com.yugahashimoto.andcode.core.api.PromptRequest
 import com.yugahashimoto.andcode.core.api.ProviderCatalog
+import com.yugahashimoto.andcode.core.api.QuestionPrompt
 import com.yugahashimoto.andcode.core.api.QuestionRequest
 import com.yugahashimoto.andcode.data.settings.Draft
 import com.yugahashimoto.andcode.data.settings.DraftStore
@@ -630,12 +631,34 @@ class ChatViewModelTest {
     }
 
     @Test
+    fun `retained chat checks the latest auto accept preference and drops dead requests on restart`() =
+        runTest(dispatcher) {
+            val backend = FakeBackend()
+            val cancelled = mutableListOf<String>()
+            var enabled = true
+            val viewModel = ChatViewModel(backend, shouldAutoAccept = { enabled }, onQuestionResolved = { cancelled.add(it) })
+            viewModel.openSession("s1")
+            advanceUntilIdle()
+            enabled = false
+            backend.events.emit(OpenCodeEvent.PermissionAsked(PermissionRequest("p", "s1", "bash")))
+            backend.events.emit(OpenCodeEvent.QuestionAsked(QuestionRequest("q", "s1", listOf(QuestionPrompt("Continue?")))))
+            advanceUntilIdle()
+            assertTrue(backend.permissionResponses.isEmpty())
+            assertEquals("p", viewModel.uiState.value.permissions.single().id)
+            assertEquals("q", viewModel.uiState.value.pendingQuestions.single().request.id)
+            backend.events.emit(OpenCodeEvent.SessionError("s1", "Interrupted", "RuntimeRestarted"))
+            advanceUntilIdle()
+            assertEquals(listOf("q"), cancelled)
+            assertTrue(viewModel.uiState.value.permissions.isEmpty())
+            assertTrue(viewModel.uiState.value.pendingQuestions.isEmpty())
+        }
+
+    @Test
     fun `auto accept approves permissions without showing card`() =
         runTest(dispatcher) {
             val backend = FakeBackend()
-            val viewModel = ChatViewModel(backend)
+            val viewModel = ChatViewModel(backend, shouldAutoAccept = { true })
             advanceUntilIdle()
-            viewModel.setAutoAcceptPermissions(true)
             viewModel.sendMessage("Check git")
             advanceUntilIdle()
 
@@ -659,9 +682,8 @@ class ChatViewModelTest {
     fun `auto accept approves subagent permissions from a different session`() =
         runTest(dispatcher) {
             val backend = FakeBackend()
-            val viewModel = ChatViewModel(backend)
+            val viewModel = ChatViewModel(backend, shouldAutoAccept = { true })
             advanceUntilIdle()
-            viewModel.setAutoAcceptPermissions(true)
             viewModel.sendMessage("Delegate work")
             advanceUntilIdle()
 
@@ -870,6 +892,50 @@ class ChatViewModelTest {
         }
 
     /**
+     * A runtime can stamp `time.completed` on a reply whose tool call is still in flight. The
+     * fallback poll used to take the timestamp alone as the end of the run and free the composer
+     * while the tool kept working.
+     */
+    @Test
+    fun `a fallback poll keeps a completed reply whose tool is still running`() =
+        runTest(dispatcher) {
+            val backend = FakeBackend()
+            val viewModel = ChatViewModel(backend)
+            advanceUntilIdle()
+            viewModel.sendMessage("Hello")
+            runCurrent()
+
+            backend.historyMessages =
+                listOf(
+                    OpenCodeMessage(
+                        info =
+                            OpenCodeMessageInfo(
+                                id = "m-assistant",
+                                sessionId = "s1",
+                                role = "assistant",
+                                time = OpenCodeTime(created = 2L, completed = 3L),
+                            ),
+                        parts =
+                            listOf(
+                                OpenCodePart(
+                                    id = "p1",
+                                    sessionId = "s1",
+                                    messageId = "m-assistant",
+                                    type = "tool",
+                                    tool = " ",
+                                    state = mapOf("status" to JsonPrimitive("running")),
+                                ),
+                            ),
+                    ),
+                )
+
+            advanceTimeBy(RESPONSE_POLL_INTERVAL_MS + 1L)
+            runCurrent()
+
+            assertTrue(viewModel.uiState.value.isRunning)
+        }
+
+    /**
      * The reply a runtime persists before its first tool call is an assistant message too. The
      * bounded post-send poll used to take its mere existence as proof the turn was over, so a
      * turn two minutes into a long tool call was dropped on screen: the composer came back, the
@@ -1069,6 +1135,63 @@ class ChatViewModelTest {
             val assistantMessages = viewModel.uiState.value.messages.filterNot { it.isUser }
             assertEquals(1, assistantMessages.size)
             assertEquals("First paragraph.\nSecond paragraph.", assistantMessages.single().text)
+        }
+
+    @Test
+    fun `runtime restart reloads the interrupted tool and stops streaming`() =
+        runTest(dispatcher) {
+            val backend = FakeRuntimeTargetBackend(RuntimeCapabilities(forcesQueue = true))
+            val viewModel = ChatViewModel(backend)
+            advanceUntilIdle()
+            viewModel.sendMessage("Run a command")
+            runCurrent()
+            val tool =
+                OpenCodePart(
+                    id = "tool-1",
+                    sessionId = "s1",
+                    messageId = "m-assistant",
+                    type = "tool",
+                    tool = "bash",
+                    state = mapOf("status" to JsonPrimitive("running")),
+                )
+            backend.events.emit(OpenCodeEvent.MessagePartUpdated(tool))
+            runCurrent()
+            val running = viewModel.uiState.value.messages.single { it.id == tool.messageId }
+            assertTrue(running.isStreaming)
+            assertEquals(ToolStatus.RUNNING, (running.parts.single() as ChatPart.Tool).status)
+
+            backend.scanTranscript =
+                listOf(
+                    OpenCodeMessage(
+                        info = OpenCodeMessageInfo("m-assistant", "s1", "assistant"),
+                        parts = listOf(tool.copy(state = mapOf("status" to JsonPrimitive("error")))),
+                    ),
+                )
+            backend.events.emit(OpenCodeEvent.SessionError("s1", "Interrupted", name = "RuntimeRestarted"))
+            runCurrent()
+            val state = viewModel.uiState.value
+            val settled = state.messages.single { it.id == tool.messageId }
+            assertFalse(state.isRunning)
+            assertFalse(settled.isStreaming)
+            assertEquals(ToolStatus.ERROR, (settled.parts.single() as ChatPart.Tool).status)
+            assertEquals("Interrupted", state.error)
+        }
+
+    @Test
+    fun `runtime restart leaves queued prompts unsent`() =
+        runTest(dispatcher) {
+            val backend = FakeRuntimeTargetBackend(RuntimeCapabilities(forcesQueue = true))
+            val viewModel = ChatViewModel(backend)
+            advanceUntilIdle()
+            viewModel.sendMessage("first")
+            advanceUntilIdle()
+            viewModel.sendMessage(queuedPromptText)
+            advanceUntilIdle()
+            backend.events.emit(OpenCodeEvent.SessionError("s1", "Interrupted", name = "RuntimeRestarted"))
+            advanceUntilIdle()
+            assertFalse(viewModel.uiState.value.isRunning)
+            assertEquals(listOf(queuedPromptText), viewModel.uiState.value.queuedMessages.map { it.text })
+            assertEquals(1, backend.sentPrompts.size)
         }
 
     @Test
@@ -1338,6 +1461,25 @@ class ChatViewModelTest {
             assertTrue(parts[0] is ChatPart.Reasoning)
             assertTrue(parts[1] is ChatPart.Tool)
             assertTrue(parts[2] is ChatPart.Text)
+        }
+
+    @Test
+    fun `reopening a chat restores only its still pending approvals`() =
+        runTest(dispatcher) {
+            val request = PermissionRequest("p1", "s1", "bash")
+            val pending = mutableListOf(request)
+            val viewModel = ChatViewModel(FakeBackend(), pendingPermissions = { id -> pending.filter { it.sessionId == id } })
+            advanceUntilIdle()
+            viewModel.openSession("s1")
+            advanceUntilIdle()
+            assertEquals(listOf(request), viewModel.uiState.value.permissions)
+            viewModel.openSession("s2")
+            advanceUntilIdle()
+            assertTrue(viewModel.uiState.value.permissions.isEmpty())
+            pending.clear()
+            viewModel.openSession("s1")
+            advanceUntilIdle()
+            assertTrue(viewModel.uiState.value.permissions.isEmpty())
         }
 
     @Test
@@ -3986,6 +4128,53 @@ class ChatViewModelTest {
         }
 
     @Test
+    fun `remote runs start when observed instead of timing an old prompt`() =
+        runTest(dispatcher) {
+            val backend = FakeRuntimeTargetBackend(RuntimeCapabilities())
+            var clock = 3_600_000L
+            val vm = ChatViewModel(backend, now = { clock })
+            backend.transcript = listOf(sessionUserMessage("s1", "old", "old prompt", 1_000L))
+            vm.openSession("s1")
+            runCurrent()
+            assertFalse(vm.uiState.value.isRunning)
+            backend.events.emit(OpenCodeEvent.SessionStatusChanged("s1", "busy"))
+            runCurrent()
+            assertEquals(clock, vm.uiState.value.processingStartTime())
+            clock += 12_000L
+            backend.events.emit(OpenCodeEvent.SessionStatusChanged("s1", "busy"))
+            backend.events.emit(OpenCodeEvent.MessagePartDelta("s1", "a1", "p1", TEXT_FIELD, "answer"))
+            runCurrent()
+            assertEquals(3_600_000L, vm.uiState.value.processingStartTime())
+
+            backend.events.emit(OpenCodeEvent.SessionIdle("s1"))
+            runCurrent()
+            clock += 60_000L
+            backend.events.emit(OpenCodeEvent.MessagePartDelta("s1", "a2", "p2", TEXT_FIELD, "another"))
+            runCurrent()
+            assertTrue(vm.uiState.value.isRunning)
+            assertEquals(clock, vm.uiState.value.processingStartTime())
+        }
+
+    @Test
+    fun `a background abort without idle expires the saved prompt time`() =
+        runTest(dispatcher) {
+            val backend = FakeRuntimeTargetBackend(RuntimeCapabilities())
+            val vm = ChatViewModel(backend, isSessionRunning = { it == "s1" }, now = { 1_000L })
+            advanceUntilIdle()
+            vm.sendMessage("first")
+            runCurrent()
+            vm.openSession(otherSessionId)
+            runCurrent()
+            backend.events.emit(OpenCodeEvent.SessionError("s1", "Aborted", name = "MessageAbortedError"))
+            backend.events.emit(OpenCodeEvent.SessionStatusChanged("s1", "busy"))
+            runCurrent()
+            backend.transcript = listOf(sessionUserMessage("s1", "u2", "second", 90_000L))
+            vm.openSession("s1")
+            runCurrent()
+            assertEquals(90_000L, vm.uiState.value.processingStartTime())
+        }
+
+    @Test
     fun `reopening a running chat keeps its original prompt time after a reconciled steer`() =
         runTest(dispatcher) {
             val backend = FakeRuntimeTargetBackend(RuntimeCapabilities(supportsSteering = true))
@@ -4321,6 +4510,10 @@ class ChatViewModelTest {
 
         /** When set, [listMessages] throws this instead of returning [transcript] - simulates the reload itself failing. */
         var listMessagesFailure: Throwable? = null
+
+        var scanTranscript: List<OpenCodeMessage>? = null
+
+        override suspend fun listMessagesForScan(sessionId: String): List<OpenCodeMessage>? = scanTranscript ?: listMessages(sessionId)
 
         override suspend fun listMessages(sessionId: String): List<OpenCodeMessage> {
             listMessagesFailure?.let { throw it }
