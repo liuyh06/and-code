@@ -83,21 +83,13 @@ object MarkdownLite {
         while (i < lines.size) {
             val line = lines[i]
             val trimmed = line.trimStart()
-            val mathEnd = displayMathEnd(lines, i)
-            if (mathEnd != null) {
-                flushParagraph()
-                val raw = lines.subList(i, mathEnd + 1).joinToString("\n").trim()
-                val formula = renderDisplayMath(raw.drop(2).dropLast(2).trim())
-                blocks +=
-                    if (formula != null) {
-                        MarkdownBlock.DisplayMath(formula)
-                    } else {
-                        MarkdownBlock.Paragraph(listOf(MarkdownInline.Plain(raw)))
-                    }
-                i = mathEnd + 1
-                continue
-            }
+            val math = displayMath(lines, i, trimmed)
             when {
+                math != null -> {
+                    flushParagraph()
+                    blocks += MarkdownBlock.DisplayMath(math)
+                    i += 2
+                }
                 trimmed.startsWith("```") -> {
                     flushParagraph()
                     val language = trimmed.removePrefix("```").trim().ifBlank { null }
@@ -170,22 +162,24 @@ object MarkdownLite {
         return blocks
     }
 
-    private fun displayMathEnd(lines: List<String>, start: Int): Int? {
-        val first = lines[start].trimStart()
+    // Only accept a single formula line between standalone delimiters. Inline
+    // delimiters can be escaped regex brackets or shell syntax in coding chats.
+    private fun displayMath(
+        lines: List<String>,
+        start: Int,
+        first: String,
+    ): AnnotatedString? {
+        if (start + 2 >= lines.size) return null
         val close =
-            when {
-                first.startsWith("\\[") -> "\\]"
-                first.startsWith("$$") -> "$$"
+            when (first.trimEnd()) {
+                "\\[" -> "\\]"
+                "$$" -> "$$"
                 else -> return null
             }
-        if (first.drop(2).trimEnd().endsWith(close)) return start
-        for (end in start + 1 until lines.size) {
-            val line = lines[end].trim()
-            if (line.isEmpty() || line.startsWith("```") || line.startsWith("\\[")) return null
-            if (line.endsWith(close)) return end
-            if (line.startsWith("$$")) return null
-        }
-        return null
+        if (lines[start + 2].trim() != close) return null
+        val body = lines[start + 1].trim()
+        if (body.startsWith("- ") || body.startsWith(">") || ORDERED_REGEX.containsMatchIn(body)) return null
+        return renderDisplayMath(body)
     }
 
     private fun splitTableRow(line: String): List<String> =

@@ -7,47 +7,75 @@ import androidx.compose.ui.unit.em
 
 private val symbols =
     mapOf(
-        "alpha" to "α", "beta" to "β", "gamma" to "γ", "delta" to "δ",
-        "epsilon" to "ϵ", "theta" to "θ", "lambda" to "λ", "mu" to "μ",
-        "pi" to "π", "rho" to "ρ", "sigma" to "σ", "tau" to "τ",
-        "phi" to "ϕ", "omega" to "ω", "Delta" to "Δ", "Sigma" to "Σ",
-        "cdots" to "⋯", "ldots" to "…", "cdot" to "·", "times" to "×",
-        "infty" to "∞", "leq" to "≤", "geq" to "≥", "neq" to "≠",
-        "approx" to "≈", "to" to "→", "pm" to "±",
+        "alpha" to "α",
+        "beta" to "β",
+        "gamma" to "γ",
+        "delta" to "δ",
+        "epsilon" to "ϵ",
+        "theta" to "θ",
+        "lambda" to "λ",
+        "mu" to "μ",
+        "pi" to "π",
+        "rho" to "ρ",
+        "sigma" to "σ",
+        "tau" to "τ",
+        "phi" to "ϕ",
+        "omega" to "ω",
+        "Delta" to "Δ",
+        "Sigma" to "Σ",
+        "cdots" to "⋯",
+        "ldots" to "…",
+        "cdot" to "·",
+        "times" to "×",
+        "infty" to "∞",
+        "leq" to "≤",
+        "geq" to "≥",
+        "neq" to "≠",
+        "approx" to "≈",
+        "to" to "→",
+        "pm" to "±",
     )
 
-private val command = Regex("""\\([a-zA-Z]+)""")
-private val script = Regex("""([_^])(?:\{([^{}_^]+)\}|(\\[a-zA-Z]+|[a-zA-Z0-9]))""")
+// A single matcher walks the input. Braced scripts allow flat expressions only.
+private val mathToken =
+    Regex("""([_^])(?:\{([a-zA-Z0-9+()=.,-]+)\}|([a-zA-Z0-9]))|\\([a-zA-Z]+)|[a-zA-Z0-9+()=.,<> /-]+""").toPattern()
 
-// Only render the subset we can represent faithfully with styled text.
+private val subscript = SpanStyle(baselineShift = BaselineShift.Subscript, fontSize = 0.75.em)
+private val superscript = SpanStyle(baselineShift = BaselineShift.Superscript, fontSize = 0.75.em)
+
 internal fun renderDisplayMath(source: String): AnnotatedString? {
+    val matcher = mathToken.matcher(source)
     val result = AnnotatedString.Builder()
-    var index = 0
-    while (index < source.length) {
-        val char = source[index]
+    var hasMath = false
+    var canAttach = false
+    var offset = 0
+    while (matcher.find()) {
+        if (matcher.start() != offset) return null
+        offset = matcher.end()
+        val script = matcher.group(1)
+        val command = matcher.group(4)
         when {
-            char == '_' || char == '^' -> {
-                if (result.length == 0) return null
-                val match = script.matchAt(source, index) ?: return null
-                val argument = match.groupValues[2].ifEmpty { match.groupValues[3] }
-                val shift = if (char == '_') BaselineShift.Subscript else BaselineShift.Superscript
-                result.pushStyle(SpanStyle(baselineShift = shift, fontSize = 0.75.em))
-                result.append(mathSymbols(argument) ?: return null)
+            script != null -> {
+                // Adjacent scripts on the same base require two-dimensional layout.
+                if (!canAttach) return null
+                result.pushStyle(if (script == "_") subscript else superscript)
+                result.append((matcher.group(2) ?: matcher.group(3)).replace('-', '−'))
                 result.pop()
-                index = match.range.last + 1
+                hasMath = true
+                canAttach = false
+            }
+            command != null -> {
+                result.append(symbols[command] ?: return null)
+                hasMath = true
+                canAttach = true
             }
             else -> {
-                val end = source.indexOfAny(charArrayOf('_', '^'), index).let { if (it < 0) source.length else it }
-                result.append(mathSymbols(source.substring(index, end)) ?: return null)
-                index = end
+                val text = matcher.group()
+                result.append(text.replace('-', '−'))
+                canAttach = text.last().isLetterOrDigit() || text.last() == ')'
             }
         }
     }
-    return result.toAnnotatedString().takeIf { it.isNotBlank() }
-}
-
-private fun mathSymbols(text: String): String? {
-    val converted = command.replace(text) { symbols[it.groupValues[1]] ?: it.value }
-    if (converted.any { it in "\\{}$%&#~" }) return null
-    return converted.replace(Regex("\\s+"), " ").replace('-', '−')
+    // Never partially render unsupported TeX or reinterpret ordinary prose.
+    return if (hasMath && offset == source.length) result.toAnnotatedString() else null
 }

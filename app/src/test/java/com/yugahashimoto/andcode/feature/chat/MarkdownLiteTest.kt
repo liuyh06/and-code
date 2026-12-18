@@ -16,7 +16,7 @@ class MarkdownLiteTest {
 
     @Test
     fun `return formula preserves script ranges and ellipsis`() {
-        val source = """\[G_t=R_{t+1}+\gamma R_{t+2}+\gamma^2R_{t+3}+\cdots\]"""
+        val source = "\\[\nG_t=R_{t+1}+\\gamma R_{t+2}+\\gamma^2R_{t+3}+\\cdots\n\\]"
         val math = (MarkdownLite.parse(source).single() as MarkdownBlock.DisplayMath).formula
         assertEquals("Gt=Rt+1+γ Rt+2+γ2Rt+3+⋯", math.text)
         assertEquals(listOf("t", "t+1", "t+2", "2", "t+3"), math.spanStyles.map { math.text.substring(it.start, it.end) })
@@ -26,14 +26,41 @@ class MarkdownLiteTest {
     }
 
     @Test
-    fun `only complete supported math outside code is styled`() {
-        val raw = """\[\frac{a}{b}\]"""
-        val partial = "\\[\nx_1"
-        for (source in listOf(raw, partial, """\[x_{2\]""")) {
+    fun `escaped brackets shell and prices remain literal`() {
+        for (source in listOf("""\[a-z\]""", "$$ echo $$", "echo $$", "Cost $10 and $20", "$$\nhello-world\n$$")) {
             assertEquals(MarkdownBlock.Paragraph(listOf(MarkdownInline.Plain(source))), MarkdownLite.parse(source).single())
         }
-        assertEquals(MarkdownBlock.CodeBlock(raw), MarkdownLite.parse("```\n$raw\n```").single())
-        assertTrue(MarkdownLite.parse("$$\nx^2\n$$").single() is MarkdownBlock.DisplayMath)
+    }
+
+    @Test
+    fun `unsupported expressions keep the whole source`() {
+        for (body in listOf("""\frac{a}{b}""", "x_{2", "x_i^2", "x^{a_b}", """\gamma+\unknown""", "x^2!")) {
+            val source = "\\[\n$body\n\\]"
+            assertEquals(MarkdownBlock.Paragraph(listOf(MarkdownInline.Plain(source))), MarkdownLite.parse(source).single())
+        }
+    }
+
+    @Test
+    fun `partial output stays plain until the closing delimiter is complete`() {
+        val source = "\\[\nx_1\n\\]"
+        for (end in 1 until source.length) {
+            assertTrue(MarkdownLite.parse(source.take(end)).none { it is MarkdownBlock.DisplayMath })
+        }
+        assertTrue(MarkdownLite.parse(source).single() is MarkdownBlock.DisplayMath)
+        assertTrue(MarkdownLite.parse("  $$\r\nx^2\r\n  $$").single() is MarkdownBlock.DisplayMath)
+        assertEquals(MarkdownBlock.CodeBlock(source), MarkdownLite.parse("```\n$source\n```").single())
+    }
+
+    @Test
+    fun `unmatched delimiters do not consume adjacent markdown`() {
+        val blocks = MarkdownLite.parse("\\[\n# Heading\n- x_1\n| a | b |\n| --- | --- |\n| 1 | 2 |\n\\]")
+        assertTrue(blocks[1] is MarkdownBlock.Heading)
+        assertTrue(blocks[2] is MarkdownBlock.BulletList)
+        assertTrue(blocks[3] is MarkdownBlock.Table)
+        assertTrue(blocks.last() is MarkdownBlock.Paragraph)
+        assertTrue(MarkdownLite.parse("$$\n- x_1\n$$")[1] is MarkdownBlock.BulletList)
+        assertTrue(MarkdownLite.parse("$$\n> x_1\n$$")[1] is MarkdownBlock.Blockquote)
+        assertTrue(MarkdownLite.parse("$$\n1. x_1\n$$")[1] is MarkdownBlock.OrderedList)
     }
 
     @Test
