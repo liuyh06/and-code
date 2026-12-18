@@ -169,14 +169,13 @@ object MarkdownLite {
         start: Int,
         first: String,
     ): AnnotatedString? {
-        if (start + 2 >= lines.size) return null
         val close =
             when (first.trimEnd()) {
                 "\\[" -> "\\]"
                 "$$" -> "$$"
                 else -> return null
             }
-        if (lines[start + 2].trim() != close) return null
+        if (lines.getOrNull(start + 2)?.trim() != close) return null
         val body = lines[start + 1].trim()
         if (body.startsWith("- ") || body.startsWith(">") || ORDERED_REGEX.containsMatchIn(body)) return null
         return renderDisplayMath(body)
