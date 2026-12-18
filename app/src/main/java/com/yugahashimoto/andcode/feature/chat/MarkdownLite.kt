@@ -1,5 +1,7 @@
 package com.yugahashimoto.andcode.feature.chat
 
+import androidx.compose.ui.text.AnnotatedString
+
 sealed interface MarkdownInline {
     val text: String
 
@@ -33,6 +35,8 @@ sealed interface MarkdownBlock {
     data class Heading(val level: Int, val inlines: List<MarkdownInline>) : MarkdownBlock
 
     data class Paragraph(val inlines: List<MarkdownInline>) : MarkdownBlock
+
+    data class DisplayMath(val formula: AnnotatedString) : MarkdownBlock
 
     data class CodeBlock(val code: String, val language: String? = null) : MarkdownBlock
 
@@ -79,6 +83,20 @@ object MarkdownLite {
         while (i < lines.size) {
             val line = lines[i]
             val trimmed = line.trimStart()
+            val mathEnd = displayMathEnd(lines, i)
+            if (mathEnd != null) {
+                flushParagraph()
+                val raw = lines.subList(i, mathEnd + 1).joinToString("\n").trim()
+                val formula = renderDisplayMath(raw.drop(2).dropLast(2).trim())
+                blocks +=
+                    if (formula != null) {
+                        MarkdownBlock.DisplayMath(formula)
+                    } else {
+                        MarkdownBlock.Paragraph(listOf(MarkdownInline.Plain(raw)))
+                    }
+                i = mathEnd + 1
+                continue
+            }
             when {
                 trimmed.startsWith("```") -> {
                     flushParagraph()
@@ -150,6 +168,24 @@ object MarkdownLite {
         }
         flushParagraph()
         return blocks
+    }
+
+    private fun displayMathEnd(lines: List<String>, start: Int): Int? {
+        val first = lines[start].trimStart()
+        val close =
+            when {
+                first.startsWith("\\[") -> "\\]"
+                first.startsWith("$$") -> "$$"
+                else -> return null
+            }
+        if (first.drop(2).trimEnd().endsWith(close)) return start
+        for (end in start + 1 until lines.size) {
+            val line = lines[end].trim()
+            if (line.isEmpty() || line.startsWith("```") || line.startsWith("\\[")) return null
+            if (line.endsWith(close)) return end
+            if (line.startsWith("$$")) return null
+        }
+        return null
     }
 
     private fun splitTableRow(line: String): List<String> =

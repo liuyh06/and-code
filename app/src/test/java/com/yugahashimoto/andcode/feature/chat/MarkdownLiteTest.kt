@@ -1,10 +1,41 @@
 package com.yugahashimoto.andcode.feature.chat
 
+import androidx.compose.ui.text.style.BaselineShift
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class MarkdownLiteTest {
+    @Test
+    fun `display math separates a paragraph from a following table`() {
+        val blocks = MarkdownLite.parse("MDP\n\\[\nM=(S,A,P,R,\\gamma)\n\\]\n| symbol | meaning |\n| --- | --- |\n| γ | discount |")
+        assertTrue(blocks.first() is MarkdownBlock.Paragraph)
+        assertEquals("M=(S,A,P,R,γ)", (blocks[1] as MarkdownBlock.DisplayMath).formula.text)
+        assertTrue(blocks[2] is MarkdownBlock.Table)
+    }
+
+    @Test
+    fun `return formula preserves script ranges and ellipsis`() {
+        val source = """\[G_t=R_{t+1}+\gamma R_{t+2}+\gamma^2R_{t+3}+\cdots\]"""
+        val math = (MarkdownLite.parse(source).single() as MarkdownBlock.DisplayMath).formula
+        assertEquals("Gt=Rt+1+γ Rt+2+γ2Rt+3+⋯", math.text)
+        assertEquals(listOf("t", "t+1", "t+2", "2", "t+3"), math.spanStyles.map { math.text.substring(it.start, it.end) })
+        math.spanStyles.forEachIndexed { index, range ->
+            assertEquals(if (index == 3) BaselineShift.Superscript else BaselineShift.Subscript, range.item.baselineShift)
+        }
+    }
+
+    @Test
+    fun `only complete supported math outside code is styled`() {
+        val raw = """\[\frac{a}{b}\]"""
+        val partial = "\\[\nx_1"
+        for (source in listOf(raw, partial, """\[x_{2\]""")) {
+            assertEquals(MarkdownBlock.Paragraph(listOf(MarkdownInline.Plain(source))), MarkdownLite.parse(source).single())
+        }
+        assertEquals(MarkdownBlock.CodeBlock(raw), MarkdownLite.parse("```\n$raw\n```").single())
+        assertTrue(MarkdownLite.parse("$$\nx^2\n$$").single() is MarkdownBlock.DisplayMath)
+    }
+
     @Test
     fun `plain paragraph becomes a single paragraph block`() {
         val blocks = MarkdownLite.parse("Just plain text.")
