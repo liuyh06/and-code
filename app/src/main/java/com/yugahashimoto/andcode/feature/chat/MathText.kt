@@ -4,6 +4,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -16,6 +17,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.produceState
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ImageBitmap
@@ -66,11 +68,14 @@ private fun EquationImage(image: ImageBitmap, source: String, style: TextStyle) 
 internal fun DisplayEquation(block: MarkdownBlock.DisplayMath, style: TextStyle) {
     val image = typeset(block.formula, true, style)
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-        Box(Modifier.horizontalScroll(rememberScrollState()).padding(vertical = 4.dp)) {
-            if (image != null) {
-                EquationImage(image, block.source, style)
-            } else {
-                SelectionContainer { Text(block.source, style = style.copy(textDirection = TextDirection.Ltr)) }
+        // Center the scroll viewport, so wide equations still start at their left edge.
+        Box(Modifier.fillMaxWidth().padding(vertical = 4.dp), contentAlignment = Alignment.Center) {
+            Box(Modifier.horizontalScroll(rememberScrollState())) {
+                if (image != null) {
+                    EquationImage(image, block.source, style)
+                } else {
+                    SelectionContainer { Text(block.source, style = style.copy(textDirection = TextDirection.Ltr)) }
+                }
             }
         }
     }
