@@ -92,7 +92,10 @@ internal class KatexRenderer(private val host: View) {
             }
             // Keep the renderer off the touch surface while it is attached for layout.
             translationX = -10000f
-            root.addView(this, 1, 1)
+            // Never resize between measurement and capture. A 1px startup viewport can
+            // leave Chromium zoomed in even after the native view has grown.
+            setInitialScale(100)
+            root.addView(this, VIEW_WIDTH, VIEW_HEIGHT)
             loadUrl(BASE + "index.html")
         }
     }
@@ -109,7 +112,8 @@ internal class KatexRenderer(private val host: View) {
         withTimeoutOrNull(5000) {
             val web = browser ?: runCatching { open() }.getOrNull()?.also { browser = it } ?: return@withTimeoutOrNull null
             ready.await()
-            val args = JSONArray().put(formula.tex).put(formula.display).put(formula.pixels)
+            while (web.width != VIEW_WIDTH || web.height != VIEW_HEIGHT) delay(16)
+            val args = JSONArray().put(formula.tex).put(formula.display).put(formula.pixels).put(web.width)
             web.evaluate("typeset.apply(null," + args + ")")
             var value = web.evaluate("window.katex ? result : false")
             while (value == "null") {
@@ -120,25 +124,40 @@ internal class KatexRenderer(private val host: View) {
             val size = JSONArray(value)
             val targetWidth = size.optInt(0)
             val targetHeight = size.optInt(1)
-            if (targetWidth !in 1..8192 || targetHeight !in 1..2048 || targetWidth * targetHeight > 1500000) return@withTimeoutOrNull null
-            web.layoutParams = web.layoutParams.apply {
-                this.width = targetWidth
-                this.height = targetHeight
-            }
+            if (targetWidth !in 1..VIEW_WIDTH || targetHeight !in 1..VIEW_HEIGHT || targetWidth * targetHeight > 1500000) return@withTimeoutOrNull null
             val drawn = CompletableDeferred<Unit>()
             web.postVisualStateCallback(0L, object : WebView.VisualStateCallback() {
                 override fun onComplete(requestId: Long) { drawn.complete(Unit) }
             })
             drawn.await()
-            while (web.width != targetWidth || web.height != targetHeight) delay(16)
             val image = Bitmap.createBitmap(targetWidth, targetHeight, Bitmap.Config.ARGB_8888)
             web.draw(Canvas(image))
+            if (!hasUnclippedInk(image)) return@withTimeoutOrNull null
             cache.put(formula, image)
             image
         }
     }
 
+    // The page supplies transparent padding. Blank or edge-touching captures
+    // must fall back to selectable TeX instead of masking the source.
+    private fun hasUnclippedInk(image: Bitmap): Boolean {
+        val row = IntArray(image.width)
+        var ink = false
+        for (y in 0 until image.height) {
+            image.getPixels(row, 0, row.size, 0, y, row.size, 1)
+            if (row.first() ushr 24 != 0 || row.last() ushr 24 != 0) return false
+            val edge = y == 0 || y == image.height - 1
+            if ((!ink || edge) && row.any { it ushr 24 != 0 }) {
+                if (edge) return false
+                ink = true
+            }
+        }
+        return ink
+    }
+
     private companion object {
+        const val VIEW_WIDTH = 4096
+        const val VIEW_HEIGHT = 1024
         const val BASE = "https://math.invalid/"
         val FONT = Regex("fonts/KaTeX_[a-zA-Z0-9_-]+[.]woff2")
     }
