@@ -1,7 +1,5 @@
 package com.yugahashimoto.andcode.feature.chat
 
-import androidx.compose.ui.text.AnnotatedString
-
 sealed interface MarkdownInline {
     val text: String
 
@@ -24,6 +22,8 @@ sealed interface MarkdownInline {
         override val text: String get() = inlines.joinToString("") { it.text }
     }
 
+    data class Math(override val text: String) : MarkdownInline
+
     data class Code(override val text: String) : MarkdownInline
 
     data class Link(override val text: String, val url: String) : MarkdownInline
@@ -36,7 +36,7 @@ sealed interface MarkdownBlock {
 
     data class Paragraph(val inlines: List<MarkdownInline>) : MarkdownBlock
 
-    data class DisplayMath(val formula: AnnotatedString) : MarkdownBlock
+    data class DisplayMath(val formula: String, val source: String) : MarkdownBlock
 
     data class CodeBlock(val code: String, val language: String? = null) : MarkdownBlock
 
@@ -60,6 +60,7 @@ object MarkdownLite {
                 "|!\\[([^\\]]*)\\]\\(([^)\\s]+)\\)" +
                 "|\\[([^\\]]+)\\]\\(([^)\\s]+)\\)" +
                 "|\\*([^*]+)\\*" +
+                "|(\\\\\\([^\\n]+?\\\\\\))" +
                 "|(?<![\\w@])(https?://[A-Za-z0-9][A-Za-z0-9._~:/?#\\[\\]@!&'()*+,;=%-]*)",
         )
     private val HEADING_REGEX = Regex("^#{1,6}(?=[ \\t]|$)")
@@ -93,8 +94,8 @@ object MarkdownLite {
             when {
                 math != null -> {
                     flushParagraph()
-                    blocks += MarkdownBlock.DisplayMath(math)
-                    i += 2
+                    blocks += math.first
+                    i = math.second
                 }
                 trimmed.startsWith("```") -> {
                     flushParagraph()
@@ -168,23 +169,32 @@ object MarkdownLite {
         return blocks
     }
 
-    // Only accept a single formula line between standalone delimiters. Inline
-    // delimiters can be escaped regex brackets or shell syntax in coding chats.
+    // Stop at Markdown boundaries and limit the work for unfinished streaming messages.
     private fun displayMath(
         lines: List<String>,
         start: Int,
         first: String,
-    ): AnnotatedString? {
-        val close =
-            when (first) {
-                "\\[" -> "\\]"
-                "$$" -> "$$"
-                else -> return null
+    ): Pair<MarkdownBlock.DisplayMath, Int>? {
+        val close = when (first) {
+            "\\[" -> "\\]"
+            "$$" -> "$$"
+            else -> return null
+        }
+        var size = 0
+        for (end in start + 1 until lines.size) {
+            val line = lines[end].trim()
+            if (line == close) {
+                val body = lines.subList(start + 1, end).joinToString("\n").trim()
+                if (body.isEmpty() || (first == "$$" && body.none { it in "\\_^=+*/" })) return null
+                return MarkdownBlock.DisplayMath(body, lines.subList(start, end + 1).joinToString("\n")) to end
             }
-        if (lines.getOrNull(start + 2)?.trim() != close) return null
-        val body = lines[start + 1].trim()
-        if (body.startsWith("- ") || body.startsWith(">") || ORDERED_REGEX.containsMatchIn(body)) return null
-        return renderDisplayMath(body)
+            size += lines[end].length + 1
+            if (size > MAX_CHAT_DISPLAY_CHARS + 1 || line.isEmpty() || line == "\\[" || line == "$$" ||
+                line.startsWith("```") || line.startsWith("- ") || line.startsWith(">") ||
+                HEADING_REGEX.containsMatchIn(line) || ORDERED_REGEX.containsMatchIn(line)
+            ) return null
+        }
+        return null
     }
 
     private fun splitTableRow(line: String): List<String> =
@@ -211,7 +221,8 @@ object MarkdownLite {
             val linkText = matcher.group(6)
             val linkUrl = matcher.group(7)
             val italic = matcher.group(8)
-            val bareUrl = matcher.group(9)
+            val math = matcher.group(9)
+            val bareUrl = matcher.group(10)
             when {
                 code != null -> result += MarkdownInline.Code(code)
                 bold != null -> result += MarkdownInline.Bold(parseInline(bold))
@@ -219,6 +230,7 @@ object MarkdownLite {
                 imageAlt != null && imageUrl != null -> result += MarkdownInline.Image(imageAlt, imageUrl)
                 linkText != null && linkUrl != null -> result += MarkdownInline.Link(linkText, linkUrl)
                 italic != null -> result += MarkdownInline.Italic(parseInline(italic))
+                math != null -> result += MarkdownInline.Math(math)
                 bareUrl != null -> {
                     val url = trimUrlTail(bareUrl)
                     result += MarkdownInline.Link(url, url)
