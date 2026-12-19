@@ -479,6 +479,46 @@ class LocalOpenCodeBackendTest {
         }
 
     @Test
+    fun `reopening history does not revive interrupted tools or change completed ones`() =
+        runBlocking {
+            val backend =
+                createBackend { method, id, _, send ->
+                    when (method) {
+                        "initialize" -> send(rpcResult(id, buildJsonObject { put("protocolVersion", 1) }))
+                        "session/new" -> send(rpcResult(id, buildJsonObject { put("sessionId", "ses_hist") }))
+                        "session/load" -> {
+                            for (status in listOf("completed", "in_progress", "pending")) {
+                                send(
+                                    buildJsonObject {
+                                        put("jsonrpc", "2.0")
+                                        put("method", "session/update")
+                                        putJsonObject("params") {
+                                            put("sessionId", "ses_hist")
+                                            putJsonObject("update") {
+                                                put("sessionUpdate", "tool_call")
+                                                put("toolCallId", status)
+                                                put("title", "Check")
+                                                put("status", status)
+                                            }
+                                        }
+                                    },
+                                )
+                            }
+                            send(rpcResult(id, buildJsonObject {}))
+                        }
+                    }
+                }
+            backend.createSession(title = "History", directory = "/workspace/app")
+            val messages = backend.listMessages("ses_hist")
+            assertEquals(
+                listOf("completed", "error", "error"),
+                messages.single().parts.map { it.state?.get("status")?.jsonPrimitive?.content },
+            )
+            assertNull(inspectRun(messages).runningTool)
+            assertEquals(messages, backend.storedMessages("ses_hist"))
+        }
+
+    @Test
     fun `concurrent history loads for one session replay once and share the transcript`() =
         runBlocking {
             val loadCount = AtomicInteger(0)
@@ -791,6 +831,15 @@ class LocalOpenCodeBackendTest {
                         "session/new" -> send(rpcResult(id, buildJsonObject { put("sessionId", "ses_abort") }))
                         "session/prompt" -> {
                             pendingPromptId.set(id)
+                            send(elicitationRequest("q", "ses_abort", "target", "Target"))
+                            send(
+                                buildJsonObject {
+                                    put("jsonrpc", "2.0")
+                                    put("id", "p")
+                                    put("method", "session/request_permission")
+                                    putJsonObject("params") { put("sessionId", "ses_abort") }
+                                },
+                            )
                             promptStarted.countDown()
                         }
                         "session/cancel" -> {
@@ -803,6 +852,18 @@ class LocalOpenCodeBackendTest {
 
             backend.createSession(title = "Abort Test", directory = "/workspace/app")
 
+            val permission =
+                async(start = CoroutineStart.UNDISPATCHED) {
+                    withTimeout(5_000) {
+                        backend.events().first { it is OpenCodeEvent.PermissionAsked } as OpenCodeEvent.PermissionAsked
+                    }
+                }
+            val expired =
+                async(start = CoroutineStart.UNDISPATCHED) {
+                    withTimeout(5_000) {
+                        backend.events().first { it is OpenCodeEvent.PermissionReplied } as OpenCodeEvent.PermissionReplied
+                    }
+                }
             val abortedDeferred =
                 async(start = CoroutineStart.UNDISPATCHED) {
                     withTimeout(5_000) {
@@ -824,7 +885,12 @@ class LocalOpenCodeBackendTest {
             assertTrue(promptStarted.await(5, TimeUnit.SECONDS))
             assertTrue(runtime.needsForeground.value)
 
+            val pending = permission.await().request
+            assertEquals(1, backend.pendingQuestions(directory = null).size)
             assertTrue(backend.abortSession("ses_abort"))
+            assertEquals(pending.id, expired.await().requestId)
+            assertTrue(backend.pendingQuestions(directory = null).isEmpty())
+            assertFalse(backend.respondToPermission("ses_abort", pending.id, PermissionResponse.ONCE, remember = false))
 
             val aborted = abortedDeferred.await()
             assertEquals("MessageAbortedError", aborted.name)
@@ -1265,6 +1331,68 @@ class LocalOpenCodeBackendTest {
         }
 
     @Test
+    fun `on OpenCode 2 a custom provider key goes into opencode json instead of the integration API`() =
+        runBlocking {
+            val server = MockWebServer()
+            server.start()
+            try {
+                val runtimeDir = temporaryFolder.newFolder("v2-custom-key")
+                val installed = createFakeInstalledRuntime(runtimeDir, openCodeVersion = "2.5.1")
+                val keys = mutableMapOf<String, String>()
+                val definitions =
+                    mutableListOf(CustomProviderDefinition("acme", "Acme", "https://acme.example/v1", listOf("m1")))
+                val credentials =
+                    LocalProviderCredentialStore(
+                        load = { keys.toMap() },
+                        save = {
+                            keys.clear()
+                            keys.putAll(it)
+                        },
+                    )
+                val custom =
+                    CustomProviderStore(
+                        load = { definitions.toList() },
+                        save = {
+                            definitions.clear()
+                            definitions.addAll(it)
+                        },
+                        loadApiKeys = { keys.toMap() },
+                    )
+                val runtime =
+                    LocalOpenCodeAcpRuntime(
+                        runtimeDirectory = runtimeDir,
+                        installedRuntimeProvider = { installed },
+                        ephemeralHttp = mockBridge(server),
+                        processStarter = { error("storing a key must not launch ACP") },
+                        providerCredentials = credentials,
+                        customProviders = custom,
+                    )
+                val configFile = File(installed.rootfs, "root/.config/opencode/opencode.json")
+
+                fun acmeOptions() =
+                    Json.parseToJsonElement(configFile.readText()).jsonObject["provider"]!!
+                        .jsonObject["acme"]!!.jsonObject["options"]!!.jsonObject
+
+                assertTrue(runtime.setProviderApiKey("acme", "sk-acme"))
+                assertEquals("sk-acme", acmeOptions()["apiKey"]!!.jsonPrimitive.content)
+
+                // The config screen never shows the key, and saving what it shows keeps the real one.
+                val shown = runtime.config().jsonObject
+                val shownOptions = shown["provider"]!!.jsonObject["acme"]!!.jsonObject["options"]!!.jsonObject
+                assertEquals(LocalOpenCodeAcpRuntime.REDACTED_API_KEY, shownOptions["apiKey"]!!.jsonPrimitive.content)
+                runtime.updateConfig(shown)
+                assertEquals("sk-acme", acmeOptions()["apiKey"]!!.jsonPrimitive.content)
+
+                assertTrue(runtime.removeProviderAuth("acme"))
+                assertFalse("apiKey" in acmeOptions())
+                // OpenCode 2.x has no integration for a provider defined in opencode.json.
+                assertEquals(0, server.requestCount)
+            } finally {
+                server.shutdown()
+            }
+        }
+
+    @Test
     fun `parseModelsVerboseOutput parses JSON metadata blocks cleanly`() {
         val sample =
             """
@@ -1463,7 +1591,7 @@ class LocalOpenCodeBackendTest {
         }
 
     @Test
-    fun `stop emits SessionIdle and clears needsForeground for running turn`() =
+    fun `stop reports interruption instead of idle and clears needsForeground for running turn`() =
         runBlocking {
             val promptStarted = CountDownLatch(1)
             val (backend, runtime) =
@@ -1476,10 +1604,10 @@ class LocalOpenCodeBackendTest {
                 }
 
             backend.createSession(title = "Stop Test", directory = "/workspace/app")
-            val idleDeferred =
+            val terminal =
                 async(start = CoroutineStart.UNDISPATCHED) {
                     withTimeout(5_000) {
-                        backend.events().first { it is OpenCodeEvent.SessionIdle && it.sessionId == "ses_stop" }
+                        backend.events().first { it is OpenCodeEvent.SessionIdle || it is OpenCodeEvent.SessionError }
                     }
                 }
 
@@ -1488,8 +1616,41 @@ class LocalOpenCodeBackendTest {
             assertTrue(runtime.needsForeground.value)
 
             backend.stopProcess()
-            idleDeferred.await()
+            val error = terminal.await() as OpenCodeEvent.SessionError
+            assertEquals("ses_stop", error.sessionId)
+            assertEquals("RuntimeRestarted", error.name)
             assertFalse(runtime.needsForeground.value)
+        }
+
+    @Test
+    fun `stdout EOF during a prompt reports a runtime restart`() =
+        runBlocking {
+            val promptStarted = CountDownLatch(1)
+            val closeStdout = AtomicReference<() -> Unit>()
+            val (backend, _) =
+                createBackendWithRuntime(onSpawn = { closeStdout.set(it) }) { method, id, _, send ->
+                    when (method) {
+                        "initialize" -> send(rpcResult(id, buildJsonObject { put("protocolVersion", 1) }))
+                        "session/new" -> send(rpcResult(id, buildJsonObject { put("sessionId", "ses_eof") }))
+                        "session/prompt" -> promptStarted.countDown()
+                    }
+                }
+
+            backend.createSession(title = "EOF Test", directory = "/workspace/app")
+            val terminal =
+                async(start = CoroutineStart.UNDISPATCHED) {
+                    withTimeout(5_000) {
+                        backend.events().first { it is OpenCodeEvent.SessionIdle || it is OpenCodeEvent.SessionError }
+                    }
+                }
+
+            backend.sendMessage("ses_eof", PromptRequest(text = "hang forever"))
+            assertTrue(promptStarted.await(5, TimeUnit.SECONDS))
+
+            closeStdout.get().invoke()
+            val error = terminal.await() as OpenCodeEvent.SessionError
+            assertEquals("ses_eof", error.sessionId)
+            assertEquals("RuntimeRestarted", error.name)
         }
 
     @Test
@@ -2346,7 +2507,10 @@ class LocalOpenCodeBackendTest {
                 ).jsonObject
 
             assertEquals("dark", updated["theme"]?.jsonPrimitive?.content)
-            val providers = updated["provider"]!!.jsonObject
+            // The returned config is shown on screen, so its keys are hidden; the file keeps them.
+            val shownAnthropic = updated["provider"]!!.jsonObject["anthropic"]!!.jsonObject["options"]!!.jsonObject
+            assertEquals(LocalOpenCodeAcpRuntime.REDACTED_API_KEY, shownAnthropic["apiKey"]?.jsonPrimitive?.content)
+            val providers = Json.parseToJsonElement(configFile.readText()).jsonObject["provider"]!!.jsonObject
             assertTrue(providers.containsKey("openai"))
             assertEquals(
                 "sk-oai-456",
@@ -2584,6 +2748,243 @@ class LocalOpenCodeBackendTest {
         idle.await()
         Unit
     }
+
+    @Test
+    fun `deleteSession falls back to ephemeral HTTP when initialize omits sessionCapabilities delete`() =
+        runBlocking {
+            val acpDeleteCalls = AtomicInteger(0)
+            val server = MockWebServer()
+            server.enqueue(MockResponse().setResponseCode(200).setBody("false"))
+            server.enqueue(MockResponse().setResponseCode(200).setBody("true"))
+            server.start()
+            try {
+                val (backend, runtime) =
+                    createBackendWithRuntime(ephemeralHttp = mockBridge(server)) { method, id, params, send ->
+                        when (method) {
+                            "initialize" ->
+                                send(
+                                    rpcResult(
+                                        id,
+                                        buildJsonObject {
+                                            put("protocolVersion", 1)
+                                            put(
+                                                "agentCapabilities",
+                                                buildJsonObject {
+                                                    put(
+                                                        "sessionCapabilities",
+                                                        buildJsonObject {
+                                                            put("close", buildJsonObject {})
+                                                            put("fork", buildJsonObject {})
+                                                            put("list", buildJsonObject {})
+                                                            put("resume", buildJsonObject {})
+                                                        },
+                                                    )
+                                                },
+                                            )
+                                        },
+                                    ),
+                                )
+                            "session/new" -> send(rpcResult(id, buildJsonObject { put("sessionId", "ses_v1") }))
+                            "session/prompt" -> {
+                                val sid = params?.get("sessionId")?.jsonPrimitive?.content.orEmpty()
+                                send(sessionUpdateText(sid, "agent_message_chunk", "hi"))
+                                send(rpcResult(id, buildJsonObject { put("stopReason", "end_turn") }))
+                            }
+                            "session/delete" -> {
+                                acpDeleteCalls.incrementAndGet()
+                                send(rpcError(id, -32601, "Method not found"))
+                            }
+                        }
+                    }
+
+                val session = backend.createSession(title = "V1 chat", directory = "/workspace/app")
+                sendAndAwaitIdle(backend, session.id, PromptRequest(text = "hello"))
+                assertTrue(runtime.storedMessages(session.id).isNotEmpty())
+
+                // HTTP returning false must preserve local state and return false.
+                assertFalse(backend.deleteSession(session.id))
+                assertTrue(runtime.storedMessages(session.id).isNotEmpty())
+
+                assertTrue(backend.deleteSession(session.id))
+                assertEquals(0, acpDeleteCalls.get())
+                val firstRequest = server.takeRequest()
+                assertEquals("DELETE", firstRequest.method)
+                assertTrue(firstRequest.path.orEmpty().startsWith("/session/ses_v1"))
+                val secondRequest = server.takeRequest()
+                assertEquals("DELETE", secondRequest.method)
+                assertTrue(secondRequest.path.orEmpty().startsWith("/session/ses_v1"))
+                assertTrue(runtime.storedMessages(session.id).isEmpty())
+            } finally {
+                server.shutdown()
+            }
+        }
+
+    @Test
+    fun `deleteSession uses ACP directly when initialize advertises sessionCapabilities delete`() =
+        runBlocking {
+            val acpDeleteCalls = AtomicInteger(0)
+            val httpCalls = AtomicInteger(0)
+            val unusedBridge =
+                object : EphemeralOpenCodeHttpBridge {
+                    override suspend fun <T> withClient(block: suspend (OpenCodeApi) -> T): T {
+                        httpCalls.incrementAndGet()
+                        error("HTTP bridge should not be called")
+                    }
+
+                    override suspend fun <T> beginAuthSession(block: suspend (OpenCodeApi) -> T): T = error("unused")
+
+                    override suspend fun <T> finishAuthSession(block: suspend (OpenCodeApi) -> T): T = error("unused")
+
+                    override suspend fun resetAuthSession() = Unit
+
+                    override fun close() = Unit
+                }
+
+            val (backend, runtime) =
+                createBackendWithRuntime(ephemeralHttp = unusedBridge) { method, id, params, send ->
+                    when (method) {
+                        "initialize" ->
+                            send(
+                                rpcResult(
+                                    id,
+                                    buildJsonObject {
+                                        put("protocolVersion", 1)
+                                        put(
+                                            "agentCapabilities",
+                                            buildJsonObject {
+                                                put(
+                                                    "sessionCapabilities",
+                                                    buildJsonObject {
+                                                        put("delete", buildJsonObject {})
+                                                    },
+                                                )
+                                            },
+                                        )
+                                    },
+                                ),
+                            )
+                        "session/new" -> send(rpcResult(id, buildJsonObject { put("sessionId", "ses_v2") }))
+                        "session/prompt" -> {
+                            val sid = params?.get("sessionId")?.jsonPrimitive?.content.orEmpty()
+                            send(sessionUpdateText(sid, "agent_message_chunk", "hi"))
+                            send(rpcResult(id, buildJsonObject { put("stopReason", "end_turn") }))
+                        }
+                        "session/delete" -> {
+                            acpDeleteCalls.incrementAndGet()
+                            send(rpcResult(id, buildJsonObject {}))
+                        }
+                    }
+                }
+
+            val session = backend.createSession(title = "V2 chat", directory = "/workspace/app")
+            sendAndAwaitIdle(backend, session.id, PromptRequest(text = "hello"))
+            assertTrue(runtime.storedMessages(session.id).isNotEmpty())
+
+            assertTrue(backend.deleteSession(session.id))
+            assertEquals(1, acpDeleteCalls.get())
+            assertEquals(0, httpCalls.get())
+            assertTrue(runtime.storedMessages(session.id).isEmpty())
+        }
+
+    @Test
+    fun `deleteSession falls back on JSON-RPC method not found and caches unsupported capability`() =
+        runBlocking {
+            val acpDeleteCalls = AtomicInteger(0)
+            val server = MockWebServer()
+            server.enqueue(MockResponse().setResponseCode(200).setBody("true"))
+            server.enqueue(MockResponse().setResponseCode(404).setBody("""{"error":"not found"}"""))
+            server.enqueue(MockResponse().setResponseCode(404).setBody("""{"error":"not found"}"""))
+            server.start()
+            try {
+                val (backend, runtime) =
+                    createBackendWithRuntime(ephemeralHttp = mockBridge(server)) { method, id, params, send ->
+                        when (method) {
+                            "initialize" -> send(rpcResult(id, buildJsonObject { put("protocolVersion", 1) }))
+                            "session/new" -> send(rpcResult(id, buildJsonObject { put("sessionId", "ses_ghost") }))
+                            "session/prompt" -> {
+                                val sid = params?.get("sessionId")?.jsonPrimitive?.content.orEmpty()
+                                send(sessionUpdateText(sid, "agent_message_chunk", "hi"))
+                                send(rpcResult(id, buildJsonObject { put("stopReason", "end_turn") }))
+                            }
+                            "session/delete" -> {
+                                acpDeleteCalls.incrementAndGet()
+                                send(rpcError(id, -32601, "Method not found"))
+                            }
+                        }
+                    }
+
+                val ghost = backend.createSession(title = "Ghost", directory = "/workspace/app")
+                sendAndAwaitIdle(backend, ghost.id, PromptRequest(text = "hello"))
+                assertTrue(runtime.storedMessages(ghost.id).isNotEmpty())
+
+                assertTrue(backend.deleteSession("ses_first"))
+                assertEquals(1, acpDeleteCalls.get())
+                // Subsequent deletes skip ACP because -32601 marked session/delete unsupported.
+                // HTTP 404 returns true and clears local state for a local ghost session...
+                assertTrue(backend.deleteSession(ghost.id))
+                assertTrue(runtime.storedMessages(ghost.id).isEmpty())
+                // ...and returns false for an unknown session owned by another runtime.
+                assertFalse(backend.deleteSession("ses_other_runtime"))
+                assertEquals(1, acpDeleteCalls.get())
+                assertEquals(3, server.requestCount)
+            } finally {
+                server.shutdown()
+            }
+        }
+
+    @Test
+    fun `deleteSession handles ACP session not found by local state and propagates server errors`() =
+        runBlocking {
+            val (backend, runtime) =
+                createBackendWithRuntime { method, id, params, send ->
+                    when (method) {
+                        "initialize" ->
+                            send(
+                                rpcResult(
+                                    id,
+                                    buildJsonObject {
+                                        put("protocolVersion", 1)
+                                        put(
+                                            "agentCapabilities",
+                                            buildJsonObject {
+                                                put(
+                                                    "sessionCapabilities",
+                                                    buildJsonObject {
+                                                        put("delete", buildJsonObject {})
+                                                    },
+                                                )
+                                            },
+                                        )
+                                    },
+                                ),
+                            )
+                        "session/new" -> send(rpcResult(id, buildJsonObject { put("sessionId", "ses_ghost") }))
+                        "session/prompt" -> {
+                            val sid = params?.get("sessionId")?.jsonPrimitive?.content.orEmpty()
+                            send(sessionUpdateText(sid, "agent_message_chunk", "hi"))
+                            send(rpcResult(id, buildJsonObject { put("stopReason", "end_turn") }))
+                        }
+                        "session/delete" -> {
+                            val sid = params?.get("sessionId")?.jsonPrimitive?.content.orEmpty()
+                            when (sid) {
+                                "ses_ghost", "ses_other_runtime" -> send(rpcError(id, -32000, "Session not found"))
+                                else -> send(rpcError(id, -32000, "database locked"))
+                            }
+                        }
+                    }
+                }
+
+            val ghost = backend.createSession(title = "Ghost", directory = "/workspace/app")
+            sendAndAwaitIdle(backend, ghost.id, PromptRequest(text = "hello"))
+            assertTrue(runtime.storedMessages(ghost.id).isNotEmpty())
+
+            assertTrue(backend.deleteSession(ghost.id))
+            assertTrue(runtime.storedMessages(ghost.id).isEmpty())
+            assertFalse(backend.deleteSession("ses_other_runtime"))
+
+            val failure = runCatching { backend.deleteSession("ses_locked") }.exceptionOrNull()
+            assertTrue(failure is AcpRpcException)
+        }
 
     private fun createBackend(
         onClientResponse: (JsonObject) -> Unit = {},

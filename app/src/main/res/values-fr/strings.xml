@@ -45,6 +45,7 @@
     <string name="chat_suggest_tests">Écris des tests pour le code que j\'ai modifié</string>
     <string name="chat_suggest_review">Relis mes modifications non validées</string>
     <string name="processing">Traitement…</string>
+    <string name="chat_processing_quiet_seconds">Aucune nouvelle depuis %1$d s</string>
     <string name="model">Modèle</string>
     <string name="agent">Agent</string>
     <string name="mcp_boolean_yes">Oui</string>
@@ -701,6 +702,7 @@
     <string name="language_arabic">العربية</string>
     <string name="language_bengali">বাংলা</string>
     <string name="language_persian">فارسی</string>
+    <string name="language_turkish">Türkçe</string>
     <string name="ui_font_size_row">Taille de police de l\'interface</string>
     <string name="code_font_size_row">Taille de police du code</string>
     <string name="section_chat_settings">Discussion</string>
@@ -833,6 +835,7 @@
     <string name="model_visibility_row">Modèles visibles</string>
     <string name="model_visibility_title">Modèles visibles</string>
     <string name="model_visibility_caption">Décochez les modèles pour les masquer dans le sélecteur de modèles.</string>
+    <string name="model_visibility_toggle_all">Afficher ou masquer tous les modèles %1$s</string>
 
     <!-- Subagent sessions -->
     <string name="subagent_session_label">Session de sous-agent</string>
@@ -842,6 +845,8 @@
     <string name="cd_folder">Dossier</string>
     <string name="cd_expand_dropdown">Développer le menu</string>
     <string name="cd_expand_collapse">Développer ou réduire</string>
+    <string name="state_expanded">Développé</string>
+    <string name="state_collapsed">Réduit</string>
     <string name="cd_search">Rechercher</string>
     <string name="cd_app_logo">AndCode</string>
     <string name="cd_permission">Autorisation</string>

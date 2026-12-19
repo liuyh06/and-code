@@ -45,6 +45,7 @@
     <string name="chat_suggest_tests">Напиши тесты для изменённого мной кода</string>
     <string name="chat_suggest_review">Проверь мои незафиксированные изменения</string>
     <string name="processing">Обработка…</string>
+    <string name="chat_processing_quiet_seconds">Нет обновлений %1$d с</string>
     <string name="model">Модель</string>
     <string name="agent">Агент</string>
     <string name="mcp_boolean_yes">Да</string>
@@ -709,6 +710,7 @@
     <string name="language_arabic">العربية</string>
     <string name="language_bengali">বাংলা</string>
     <string name="language_persian">فارسی</string>
+    <string name="language_turkish">Türkçe</string>
     <string name="ui_font_size_row">Размер шрифта интерфейса</string>
     <string name="code_font_size_row">Размер шрифта кода</string>
     <string name="section_chat_settings">Чат</string>
@@ -842,6 +844,7 @@
     <string name="model_visibility_row">Показываемые модели</string>
     <string name="model_visibility_title">Показываемые модели</string>
     <string name="model_visibility_caption">Снимите отметку с моделей, чтобы скрыть их из списка выбора.</string>
+    <string name="model_visibility_toggle_all">Показать или скрыть все модели %1$s</string>
 
     <!-- Subagent sessions -->
     <string name="subagent_session_label">Сессия субагента</string>
@@ -851,6 +854,8 @@
     <string name="cd_folder">Папка</string>
     <string name="cd_expand_dropdown">Раскрыть список</string>
     <string name="cd_expand_collapse">Развернуть или свернуть</string>
+    <string name="state_expanded">Развёрнуто</string>
+    <string name="state_collapsed">Свёрнуто</string>
     <string name="cd_search">Поиск</string>
     <string name="cd_app_logo">AndCode</string>
     <string name="cd_permission">Разрешение</string>

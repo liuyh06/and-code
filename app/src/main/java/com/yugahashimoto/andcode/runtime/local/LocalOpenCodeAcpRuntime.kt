@@ -15,6 +15,7 @@ import com.yugahashimoto.andcode.core.api.McpAuthStatus
 import com.yugahashimoto.andcode.core.api.McpServer
 import com.yugahashimoto.andcode.core.api.OpenCodeAgent
 import com.yugahashimoto.andcode.core.api.OpenCodeApi
+import com.yugahashimoto.andcode.core.api.OpenCodeApiException
 import com.yugahashimoto.andcode.core.api.OpenCodeCommand
 import com.yugahashimoto.andcode.core.api.OpenCodeEvent
 import com.yugahashimoto.andcode.core.api.OpenCodeFileChange
@@ -187,6 +188,12 @@ class LocalOpenCodeAcpRuntime(
     ) {
         /** Set only after [AcpStdioClient.initialize] succeeds; readers must wait until then. */
         @Volatile var initialized: Boolean = false
+
+        /**
+         * Whether this ACP server supports `session/delete` (`true`/`false` when advertised in
+         * `sessionCapabilities`, `null` when omitted and discovered on first call).
+         */
+        @Volatile var supportsSessionDelete: Boolean? = null
     }
 
     private data class ActiveTurn(
@@ -260,8 +267,7 @@ class LocalOpenCodeAcpRuntime(
             if (activeTurns.remove(sessionId, turn)) {
                 turn.job.cancel()
                 settleInterruptedTurn(sessionId, turn.liveMessage, clearTranslator = true)
-                events.tryEmit(OpenCodeEvent.SessionIdle(sessionId))
-                events.tryEmit(OpenCodeEvent.SessionStatusChanged(sessionId = sessionId, status = STATUS_IDLE))
+                events.tryEmit(runtimeRestarted(sessionId))
             }
         }
         refreshForegroundNeed()
@@ -317,6 +323,7 @@ class LocalOpenCodeAcpRuntime(
             try {
                 val init = client.initialize(clientVersion = clientVersion, supportsElicitationForm = true)
                 init.agentInfo?.version?.takeIf(String::isNotBlank)?.let { lastVersion = it }
+                created.supportsSessionDelete = init.supportsSessionDelete
                 events.tryEmit(OpenCodeEvent.ServerConnected)
                 created.initialized = true
                 client
@@ -358,17 +365,14 @@ class LocalOpenCodeAcpRuntime(
             if (activeTurns.remove(sessionId, turn)) {
                 turn.job.cancel()
                 settleInterruptedTurn(sessionId, turn.liveMessage, clearTranslator = true)
-                events.tryEmit(
-                    OpenCodeEvent.SessionError(
-                        sessionId = sessionId,
-                        message = cause?.message ?: "Local OpenCode ACP process exited",
-                    ),
-                )
-                events.tryEmit(OpenCodeEvent.SessionIdle(sessionId))
-                events.tryEmit(OpenCodeEvent.SessionStatusChanged(sessionId = sessionId, status = STATUS_IDLE))
+                events.tryEmit(runtimeRestarted(sessionId))
             }
         }
         refreshForegroundNeed()
+    }
+
+    private fun expirePendingRequests(sessionId: String) {
+        translator.clearPendingForSession(sessionId).forEach { events.tryEmit(it) }
     }
 
     private fun settleInterruptedTurn(
@@ -382,7 +386,7 @@ class LocalOpenCodeAcpRuntime(
         }
         if (clearTranslator) {
             messageStore.settleRunningTools(sessionId, "Local OpenCode ACP process exited")
-            translator.clearPendingForSession(sessionId)
+            expirePendingRequests(sessionId)
         }
     }
 
@@ -884,6 +888,7 @@ class LocalOpenCodeAcpRuntime(
             }
             if (ownsTurn) {
                 if (response.stopReason == STOP_REASON_CANCELLED) {
+                    expirePendingRequests(sessionId)
                     events.tryEmit(
                         OpenCodeEvent.SessionError(
                             sessionId = sessionId,
@@ -905,7 +910,16 @@ class LocalOpenCodeAcpRuntime(
                 }
                 throw error
             }
-            handlePromptTurnError(sessionId, turnId, liveMessage, error)
+            // EOF fails pending requests before the reader's completion callback can claim the turn.
+            if (client.isClosed) {
+                val turn = activeTurns[sessionId]
+                if (turn != null && turn.turnId == turnId && activeTurns.remove(sessionId, turn)) {
+                    settleInterruptedTurn(sessionId, liveMessage, clearTranslator = true)
+                    events.tryEmit(runtimeRestarted(sessionId))
+                }
+            } else {
+                handlePromptTurnError(sessionId, turnId, liveMessage, error)
+            }
         } finally {
             activeTurns[sessionId]
                 ?.takeIf { it.turnId == turnId && it.job === coroutineContext[Job] }
@@ -938,7 +952,7 @@ class LocalOpenCodeAcpRuntime(
             events.tryEmit(OpenCodeEvent.MessageUpdated(failed.info))
         }
         if (ownsTurn) {
-            translator.clearPendingForSession(sessionId)
+            expirePendingRequests(sessionId)
             events.tryEmit(OpenCodeEvent.SessionError(sessionId = sessionId, message = message, name = errorName))
             events.tryEmit(OpenCodeEvent.SessionIdle(sessionId))
             events.tryEmit(OpenCodeEvent.SessionStatusChanged(sessionId = sessionId, status = STATUS_IDLE))
@@ -1005,21 +1019,81 @@ class LocalOpenCodeAcpRuntime(
             updated
         }
 
+    private enum class RemoteDeleteResult {
+        DELETED,
+        NOT_FOUND,
+        FAILED,
+    }
+
     suspend fun deleteSession(sessionId: String): Boolean =
         withContext(Dispatchers.IO) {
             val client = ensureClient()
-            client.deleteSession(sessionId)
-            attachedSessions.remove(sessionId)
-            sessionDirectories.remove(sessionId)
-            sessionTitles.remove(sessionId)
-            sessionModels.remove(sessionId)
-            sessionTitleStore.remove(sessionId)
-            archivedSessionStore.unarchive(sessionId)
-            messageStore.remove(sessionId)
-            todosBySession.remove(sessionId)
-            historyLoadLocks.remove(sessionId)
-            true
+            val directory = sessionDirectories[sessionId]
+            val process = activeProcess?.takeIf { it.client === client }
+            val result =
+                if (process?.supportsSessionDelete == false) {
+                    deleteSessionViaHttp(sessionId, directory)
+                } else {
+                    try {
+                        client.deleteSession(sessionId)
+                        RemoteDeleteResult.DELETED
+                    } catch (rpc: AcpRpcException) {
+                        when {
+                            rpc.isMethodNotFound -> {
+                                process?.supportsSessionDelete = false
+                                deleteSessionViaHttp(sessionId, directory)
+                            }
+                            rpc.isSessionNotFound() -> RemoteDeleteResult.NOT_FOUND
+                            else -> throw rpc
+                        }
+                    }
+                }
+            when (result) {
+                RemoteDeleteResult.DELETED -> {
+                    clearLocalSessionState(sessionId)
+                    true
+                }
+                RemoteDeleteResult.NOT_FOUND -> clearLocalSessionState(sessionId)
+                RemoteDeleteResult.FAILED -> false
+            }
         }
+
+    private suspend fun deleteSessionViaHttp(
+        sessionId: String,
+        directory: String?,
+    ): RemoteDeleteResult =
+        try {
+            if (ephemeralHttp.withClient { api -> api.deleteSession(sessionId, directory) }) {
+                RemoteDeleteResult.DELETED
+            } else {
+                RemoteDeleteResult.FAILED
+            }
+        } catch (error: OpenCodeApiException) {
+            if (error.statusCode == HTTP_NOT_FOUND) RemoteDeleteResult.NOT_FOUND else throw error
+        }
+
+    private fun clearLocalSessionState(sessionId: String): Boolean {
+        val removedAttached = attachedSessions.remove(sessionId)
+        val removedDirectory = sessionDirectories.remove(sessionId) != null
+        val removedTitle = sessionTitles.remove(sessionId) != null
+        val removedModel = sessionModels.remove(sessionId) != null
+        val removedStoredTitle = sessionTitleStore.remove(sessionId)
+        val removedArchived = archivedSessionStore.unarchive(sessionId)
+        val hadStoredMessages = messageStore.list(sessionId).isNotEmpty()
+        messageStore.remove(sessionId)
+        val removedTodos = todosBySession.remove(sessionId) != null
+        historyLoadLocks.remove(sessionId)
+        return removedAttached ||
+            removedDirectory ||
+            removedTitle ||
+            removedModel ||
+            removedStoredTitle ||
+            removedArchived ||
+            hadStoredMessages ||
+            removedTodos
+    }
+
+    private fun AcpRpcException.isSessionNotFound(): Boolean = !isMethodNotFound && message.contains("not found", ignoreCase = true)
 
     suspend fun archiveSession(sessionId: String): OpenCodeSession =
         withContext(Dispatchers.IO) {
@@ -1355,9 +1429,12 @@ class LocalOpenCodeAcpRuntime(
     ): Boolean =
         withContext(Dispatchers.IO) {
             val rootfs = installedRuntimeProvider()?.rootfs ?: return@withContext false
+            val custom = customProviders?.isCustom(providerId) == true
             // 2.x keeps credentials in its database and reads auth.json only once, when it first
-            // migrates, so a key written there later never reaches it.
-            if (isOpenCodeV2() && !ephemeralHttp.withClient { it.setProviderApiKey(providerId, apiKey) }) {
+            // migrates, so a key written there later never reaches it. A provider defined in
+            // opencode.json has no integration there (the call answers 404); its key goes into
+            // the provider's own options in opencode.json instead.
+            if (isOpenCodeV2() && !custom && !ephemeralHttp.withClient { it.setProviderApiKey(providerId, apiKey) }) {
                 return@withContext false
             }
             providerCredentials?.setCredential(providerId, apiKey)
@@ -1366,6 +1443,7 @@ class LocalOpenCodeAcpRuntime(
             } else {
                 writeAuthEntry(rootfs, providerId, apiKey)
             }
+            if (custom) customProviders?.syncToRuntime(rootfs)
             forgetHttpCatalog()
             stopIfIdle()
             true
@@ -1374,11 +1452,13 @@ class LocalOpenCodeAcpRuntime(
     suspend fun removeProviderAuth(providerId: String): Boolean =
         withContext(Dispatchers.IO) {
             val rootfs = installedRuntimeProvider()?.rootfs ?: return@withContext false
-            if (isOpenCodeV2() && !ephemeralHttp.withClient { it.removeProviderAuth(providerId) }) {
+            val custom = customProviders?.isCustom(providerId) == true
+            if (isOpenCodeV2() && !custom && !ephemeralHttp.withClient { it.removeProviderAuth(providerId) }) {
                 return@withContext false
             }
             providerCredentials?.clearCredential(providerId)
             removeAuthEntry(rootfs, providerId)
+            if (custom) customProviders?.syncToRuntime(rootfs)
             forgetHttpCatalog()
             stopIfIdle()
             true
@@ -1389,7 +1469,9 @@ class LocalOpenCodeAcpRuntime(
             val rootfs = installedRuntimeProvider()?.rootfs ?: return@withContext JsonObject(emptyMap())
             val file = File(rootfs, OPENCODE_CONFIG_PATH)
             if (!file.isFile) return@withContext JsonObject(emptyMap())
-            runCatching { json.parseToJsonElement(file.readText()) }.getOrDefault(JsonObject(emptyMap()))
+            val parsed = runCatching { json.parseToJsonElement(file.readText()) }.getOrDefault(JsonObject(emptyMap()))
+            // Shown as-is on the config screen, so provider keys must not appear in it.
+            (parsed as? JsonObject)?.let(::redactProviderApiKeys) ?: parsed
         }
 
     suspend fun updateConfig(patch: JsonObject): JsonElement =
@@ -1402,11 +1484,12 @@ class LocalOpenCodeAcpRuntime(
                 } else {
                     JsonObject(emptyMap())
                 }
-            val merged = deepMergeJsonObjects(existing, patch)
+            // A config edited from the redacted view carries the placeholder; keep the real key.
+            val merged = deepMergeJsonObjects(existing, dropRedactedProviderApiKeys(patch))
             file.parentFile?.mkdirs()
             file.writeText(json.encodeToString(JsonObject.serializer(), merged) + "\n")
             stopIfIdle()
-            merged
+            redactProviderApiKeys(merged)
         }
 
     suspend fun configProviders(): List<ConfiguredProvider> =
@@ -1571,7 +1654,8 @@ class LocalOpenCodeAcpRuntime(
         requestId: JsonPrimitive,
         params: JsonObject?,
     ) {
-        translator.translatePermissionRequest(requestId, params)?.let { events.tryEmit(it) }
+        // JSON-RPC ids are only unique within one process. Notifications outlive runtime switches.
+        translator.translatePermissionRequest(requestId, params, UUID.randomUUID().toString())?.let { events.tryEmit(it) }
     }
 
     private fun handleElicitationRequest(
@@ -1843,12 +1927,12 @@ class LocalOpenCodeAcpRuntime(
                                 text = part.builder.toString(),
                             )
                         is MutablePart.Tool -> {
+                            // Replay builds completed messages only. A tool left pending by a dead
+                            // process cannot resume here. Active turns use messagesWithLiveAssistant.
                             val normalizedStatus =
                                 when (part.status.lowercase()) {
-                                    "in_progress", "running" -> "running"
                                     STATUS_COMPLETED, "done" -> STATUS_COMPLETED
-                                    "failed", "error", STOP_REASON_CANCELLED -> "error"
-                                    else -> "pending"
+                                    else -> "error"
                                 }
                             val state =
                                 buildMap<String, JsonElement> {
@@ -1903,11 +1987,12 @@ class LocalOpenCodeAcpRuntime(
             write(next)
         }
 
-        fun unarchive(sessionId: String) =
+        fun unarchive(sessionId: String): Boolean =
             synchronized(lock) {
                 val current = all()
-                if (sessionId !in current) return
+                if (sessionId !in current) return false
                 write(current - sessionId)
+                true
             }
 
         private fun write(entries: Map<String, Long>) {
@@ -1939,11 +2024,12 @@ class LocalOpenCodeAcpRuntime(
             write(next)
         }
 
-        fun remove(sessionId: String) =
+        fun remove(sessionId: String): Boolean =
             synchronized(lock) {
                 val current = all()
-                if (sessionId !in current) return
+                if (sessionId !in current) return false
                 write(current - sessionId)
+                true
             }
 
         private fun write(entries: Map<String, String>) {
@@ -1954,6 +2040,7 @@ class LocalOpenCodeAcpRuntime(
     }
 
     companion object {
+        private const val HTTP_NOT_FOUND = 404
         const val WORKSPACE_ROOT = "/workspace"
         private const val MAX_SESSION_PAGES = 20
         private const val ABORT_SETTLE_TIMEOUT_MS = 1_500L
@@ -2162,6 +2249,31 @@ class LocalOpenCodeAcpRuntime(
                 .mapNotNull { it.text }
                 .joinToString("")
                 .trim()
+
+        internal const val REDACTED_API_KEY = "********"
+
+        /** Replaces every `provider.<id>.options.apiKey` with [REDACTED_API_KEY]. */
+        internal fun redactProviderApiKeys(config: JsonObject): JsonObject =
+            config.mapProviderOptions { options ->
+                if (options["apiKey"] is JsonPrimitive) JsonObject(options + ("apiKey" to JsonPrimitive(REDACTED_API_KEY))) else options
+            }
+
+        /** Drops every `provider.<id>.options.apiKey` that is still [REDACTED_API_KEY], so a merge keeps the stored key. */
+        internal fun dropRedactedProviderApiKeys(patch: JsonObject): JsonObject =
+            patch.mapProviderOptions { options ->
+                if ((options["apiKey"] as? JsonPrimitive)?.contentOrNull == REDACTED_API_KEY) JsonObject(options - "apiKey") else options
+            }
+
+        private fun JsonObject.mapProviderOptions(transform: (JsonObject) -> JsonObject): JsonObject {
+            val providers = this["provider"] as? JsonObject ?: return this
+            val updated =
+                providers.mapValues { (_, value) ->
+                    val provider = value as? JsonObject ?: return@mapValues value
+                    val options = provider["options"] as? JsonObject ?: return@mapValues value
+                    JsonObject(provider + ("options" to transform(options)))
+                }
+            return JsonObject(this + ("provider" to JsonObject(updated)))
+        }
 
         internal fun deepMergeJsonObjects(
             base: JsonObject,
@@ -2423,3 +2535,6 @@ class JvmAcpProcessHandle(
         onDestroy()
     }
 }
+
+// The manager reports its exit after stop returns. An idle here would complete the turn first.
+private fun runtimeRestarted(sessionId: String) = OpenCodeEvent.SessionError(sessionId, message = null, name = "RuntimeRestarted")

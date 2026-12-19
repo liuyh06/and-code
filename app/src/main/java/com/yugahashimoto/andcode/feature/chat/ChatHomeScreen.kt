@@ -161,6 +161,7 @@ import com.yugahashimoto.andcode.core.diagnostics.StallDiagnosis
 import com.yugahashimoto.andcode.core.diagnostics.StallReason
 import com.yugahashimoto.andcode.core.diagnostics.explain
 import com.yugahashimoto.andcode.core.diagnostics.supportingDetail
+import com.yugahashimoto.andcode.data.settings.SessionEffort
 import com.yugahashimoto.andcode.feature.assistant.SpeechTranscriptAccumulator
 import com.yugahashimoto.andcode.feature.browser.PreviewTarget
 import com.yugahashimoto.andcode.feature.browser.PreviewUiState
@@ -292,6 +293,7 @@ fun ChatHomeScreen(
     onAbort: () -> Unit,
     /** Probes the quiet run again now, rather than waiting for the next scheduled check. */
     onRecheckStall: () -> Unit = {},
+    quietDurationMs: (String?) -> Long? = { null },
     /** Starts reconnecting again after the automatic attempts gave up. */
     onRetryReconnect: () -> Unit = {},
     /** Re-runs the history load after it failed or timed out, instead of leaving the spinner (#652). */
@@ -747,8 +749,7 @@ fun ChatHomeScreen(
                                         )
                                     }
                                 }
-                                // A run that has gone quiet says so here, in place of the "Processing"
-                                // label that otherwise looks identical whether it is working or dead.
+                                // A diagnosis or provider retry takes precedence over the running timers.
                                 if (state.isRunning && state.stall != null) {
                                     item(key = "stall") {
                                         ChatStallCard(
@@ -763,10 +764,11 @@ fun ChatHomeScreen(
                                     item(key = "retry") { ChatRetryCard(retry = state.retry) }
                                 } else if (state.isRunning && timelineEntries.isNotEmpty()) {
                                     item(key = "processing") {
-                                        Text(
-                                            text = stringResource(R.string.processing),
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        val timedRun = state.takeIf { it.hasIndependentRunClock() }
+                                        ChatProcessingIndicator(
+                                            sessionId = timedRun?.sessionId,
+                                            start = timedRun?.processingStartTime(),
+                                            quietDurationMs = quietDurationMs,
                                         )
                                     }
                                 }
@@ -2948,7 +2950,9 @@ private fun ChatHomeScreenCodexFastPreview() {
                 ChatUiState(
                     backendName = "Codex",
                     isConnected = true,
-                    selectedVariant = "ultra",
+                    selectedProviderId = "openai",
+                    selectedModelId = "gpt-6-astra",
+                    effort = SessionEffort("openai", "gpt-6-astra", "ultra"),
                     fastModeAvailable = true,
                     fastModeEnabled = true,
                     fastModeDescription = "1.5x speed, increased usage",

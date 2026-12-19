@@ -45,6 +45,7 @@
     <string name="chat_suggest_tests">برای کدی که تغییر دادم تست بنویس</string>
     <string name="chat_suggest_review">تغییرات ثبت‌نشده‌ام را بررسی کن</string>
     <string name="processing">در حال پردازش…</string>
+    <string name="chat_processing_quiet_seconds">%1$d ثانیه بدون به‌روزرسانی</string>
     <string name="model">مدل</string>
     <string name="agent">عامل</string>
     <string name="mcp_boolean_yes">بله</string>
@@ -581,6 +582,7 @@
     <string name="model_visibility_row">مدل‌های قابل مشاهده</string>
     <string name="model_visibility_title">مدل‌های قابل مشاهده</string>
     <string name="model_visibility_caption">برای پنهان کردن مدل‌ها از انتخاب‌گر، تیکشان را بردارید.</string>
+    <string name="model_visibility_toggle_all">نمایش یا پنهان کردن همهٔ مدل‌های %1$s</string>
 
     <!-- Redesign: onboarding -->
     <string name="onboarding_welcome_title">خوش آمدید به %1$s</string>
@@ -694,6 +696,7 @@
     <string name="language_arabic">العربية(عربی)</string>
     <string name="language_bengali">বাংলা(بنگالی)</string>
     <string name="language_persian">فارسی</string>
+    <string name="language_turkish">Türkçe</string>
     <string name="ui_font_size_row">اندازه فونت رابط کاربری</string>
     <string name="code_font_size_row">اندازه فونت کد</string>
     <string name="syntax_theme_row">پوسته نحو</string>
@@ -836,6 +839,8 @@
     <string name="cd_folder">پوشه</string>
     <string name="cd_expand_dropdown">باز کردن منوی کشویی</string>
     <string name="cd_expand_collapse">باز یا جمع کردن</string>
+    <string name="state_expanded">باز</string>
+    <string name="state_collapsed">بسته</string>
     <string name="cd_search">جستجو</string>
     <string name="cd_app_logo">AndCode</string>
     <string name="cd_permission">مجوز</string>
