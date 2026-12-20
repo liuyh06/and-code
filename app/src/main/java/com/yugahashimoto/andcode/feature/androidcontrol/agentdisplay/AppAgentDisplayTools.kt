@@ -16,7 +16,7 @@ import org.json.JSONObject
 import java.io.File
 
 /**
- * The real [AgentDisplayTools]: launches through `adb shell`, which is the only way to start an
+ * The real [AgentDisplayTools]: uses the selected shell transport to start an
  * activity on a display the app does not own, and reads and acts through the accessibility service
  * with a display ID on every call.
  */

@@ -66,12 +66,14 @@ class AgentDisplaySessionTest {
         adb: AdbConnectionState = AdbConnectionState.Connected(37123),
         stage: () -> StagedHelper = { StagedHelper(AgentDisplayCommands.GUEST_STAGED_APK, hash) },
     ) {
+        val backend = MutableStateFlow(DisplayBackend.ADB)
         val wantedFlow = MutableStateFlow(wanted)
         val adbFlow = MutableStateFlow(adb)
         val shell = FakeShell(target)
         val session =
             AgentDisplaySession(
                 wanted = wantedFlow,
+                backend = backend,
                 adbState = adbFlow,
                 shellRunner = shell,
                 helperApk = HelperApkSource { stage() },
@@ -96,6 +98,33 @@ class AgentDisplaySessionTest {
             scope.runCurrent()
         }
     }
+
+    @Test
+    fun `Shizuku keeps the same display through an ADB outage and fails closed on service loss`() =
+        runTest {
+            val f = Fixture(this)
+            f.backend.value = DisplayBackend.SHIZUKU
+            val calls = mutableListOf<DisplayOperation>()
+            f.session.runShizuku = { call, _ ->
+                calls += call.operation
+                when (call.operation) {
+                    DisplayOperation.PING -> LocalRuntimeCommandResult(0, "ok")
+                    DisplayOperation.STATE -> LocalRuntimeCommandResult(0, """{"displayId":7,"pid":99,"version":1}""")
+                    else -> error("Unexpected operation")
+                }
+            }
+            f.startIn(this)
+            f.adbFlow.value = AdbConnectionState.Disconnected
+            advanceTimeBy(45_000)
+            assertEquals(AgentDisplayState.Ready(7), f.session.state.value)
+            assertEquals(1, calls.count { it == DisplayOperation.STATE })
+            assertEquals(5, calls.count { it == DisplayOperation.PING })
+            f.backend.value = DisplayBackend.WAITING
+            f.adbFlow.value = AdbConnectionState.Connected(37123)
+            runCurrent()
+            assertTrue(f.session.state.value is AgentDisplayState.Lost)
+            assertTrue(f.shell.calls.isEmpty())
+        }
 
     @Test
     fun `setting on with adb connected pushes, starts, polls and becomes ready`() =

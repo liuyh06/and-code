@@ -44,7 +44,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.foundation.text.appendInlineContent
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -59,7 +59,6 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
@@ -76,7 +75,6 @@ import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
-import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.yugahashimoto.andcode.R
 import com.yugahashimoto.andcode.core.ProvideSafeUriHandler
@@ -490,7 +488,7 @@ private fun InlineText(
                 // the app layout direction, so mixed Arabic/English text (issue #341) is not laid out
                 // with a forced base direction that visually reverses line starts and ends.
                 Column {
-                    Text(text = shown, style = style.copy(textDirection = TextDirection.Content))
+                    TextWithEquations(shown, style)
                     if (bounded.shortened) {
                         ChatDisplayShortenedNote()
                     }
@@ -560,7 +558,7 @@ private fun LinkedText(
 }
 
 @Composable
-private fun MarkdownText(
+internal fun MarkdownText(
     text: String,
     onImageClick: (ChatImageSource) -> Unit = {},
     onPreviewRequested: (String) -> Unit = {},
@@ -621,21 +619,7 @@ private fun MarkdownText(
                         PreviewLinkChip(previewUrl, onPreviewRequested)
                     }
                 }
-                is MarkdownBlock.DisplayMath -> {
-                    val scrollState = rememberScrollState()
-                    // TextDirection controls glyph order, while the scroll origin follows layout direction.
-                    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                        key(LocalChatSelectionReset.current?.generation) {
-                            SelectionContainer {
-                                Text(
-                                    text = block.formula,
-                                    style = bodyStyle.copy(textDirection = TextDirection.Ltr),
-                                    modifier = Modifier.horizontalScroll(scrollState).padding(vertical = 4.dp),
-                                )
-                            }
-                        }
-                    }
-                }
+                is MarkdownBlock.DisplayMath -> DisplayEquation(block, bodyStyle)
                 is MarkdownBlock.CodeBlock -> CodeBlockView(block.code)
                 is MarkdownBlock.BulletList ->
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -992,6 +976,11 @@ private fun renderInline(
         fun appendInlines(nodes: List<MarkdownInline>) {
             nodes.forEach { inline ->
                 when (inline) {
+                    is MarkdownInline.Math -> {
+                        val start = length
+                        appendInlineContent(inline.text, inline.text)
+                        addStringAnnotation("math", inline.text, start, length)
+                    }
                     is MarkdownInline.Plain -> append(inline.text)
                     is MarkdownInline.Bold ->
                         withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { appendInlines(inline.inlines) }
