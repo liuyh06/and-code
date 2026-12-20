@@ -33,26 +33,9 @@ data class AgentDisplaySize(
 )
 
 /**
- * Keeps one invisible display alive on the phone for as long as the user wants it and Wireless
- * Debugging can reach it.
- *
- * The display is made by the `:agentdisplay` helper, which runs as the `shell` user: AndCode
- * pushes it to `/data/local/tmp`, starts it through `adb shell`, and from then on talks to it with
- * the helper's own `client` mode. Everything goes through [shellRunner], the same runner (and so
- * the same lock) as the other adb tools, because two adb shells at once can kill the server one of
- * them is using.
- *
- * What is wanted is [wanted] (the setting, with Android control on). The display is only started
- * while [adbState] is Connected and the API level allows it. Every change of those inputs restarts
- * [handle], so there is one place that decides what to do.
- *
- * Cleaning up has two layers. A clean shutdown sends `stop`. When AndCode is killed or the link
- * drops there is nobody to send it, so the helper's own watchdog ends the display when the pings
- * stop. The process has no "app stopped" callback to hook: a background app is normal here, since
- * the agent's apps run on the display while the user uses other apps.
- *
- * Pings need the guest's adb shell, which is serialized with every other adb shell. A very long
- * shell (a big install, for example) can delay a ping, and the 30 second watchdog is the limit.
+ * Keeps the invisible display alive through the selected transport. Shizuku sessions depend on
+ * the bound UserService alone. Changes to wireless ADB must not restart their heartbeat.
+ * A lost service stops routing to the display. The helper exits after 30 seconds without pings.
  */
 class AgentDisplaySession(
     private val wanted: Flow<Boolean>,
@@ -65,6 +48,10 @@ class AgentDisplaySession(
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val backend: Flow<DisplayBackend> = flowOf(DisplayBackend.ADB),
 ) {
+    internal var runShizuku: (DisplayCall, Long) -> LocalRuntimeCommandResult = { call, timeout ->
+        ShizukuDisplay.perform(call, timeout)
+    }
+
     private val mutableState = MutableStateFlow<AgentDisplayState>(AgentDisplayState.Off)
     val state: StateFlow<AgentDisplayState> = mutableState.asStateFlow()
 
@@ -268,7 +255,7 @@ class AgentDisplaySession(
         return result.exitCode == 0 && result.output.lines().any { it.trim() == "ok" }
     }
 
-    /** Runs one adb command in the shared guest shell; a thrown error becomes a failed result. */
+    /** Runs one display operation on the selected transport; a thrown error becomes a failed result. */
     private suspend fun exec(
         target: String,
         call: DisplayCall,
@@ -277,7 +264,7 @@ class AgentDisplaySession(
         withContext(ioDispatcher) {
             try {
                 if (target == SHIZUKU_TARGET) {
-                    ShizukuDisplay.perform(call, timeoutSeconds)
+                    runShizuku(call, timeoutSeconds)
                 } else {
                     shellRunner.runShell(withAdbConnect(target, call.command(target)), timeoutSeconds)
                 }
