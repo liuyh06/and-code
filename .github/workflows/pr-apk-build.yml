@@ -1,5 +1,4 @@
 name: PR APK Build
-# For a manual APK build, select the source branch in Run workflow.
 
 on:
   pull_request:
