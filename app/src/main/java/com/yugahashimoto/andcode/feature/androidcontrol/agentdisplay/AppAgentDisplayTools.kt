@@ -49,14 +49,14 @@ class AppAgentDisplayTools(
                 ?.flattenToString()
                 ?: throw IllegalArgumentException("no launchable activity found for package: $packageName")
         require(COMPONENT_PATTERN.matches(component)) { "unexpected launcher activity name: $component" }
-        runAm(AgentDisplayCommands.startApp(connectedTarget(), displayId, component))
+        runAm(DisplayCall(DisplayOperation.APP, component, displayId))
     }
 
     override fun openUrl(
         displayId: Int,
         url: String,
     ) {
-        runAm(AgentDisplayCommands.startUrl(connectedTarget(), displayId, url))
+        runAm(DisplayCall(DisplayOperation.URL, url, displayId))
     }
 
     override fun uiSnapshot(
@@ -103,7 +103,8 @@ class AppAgentDisplayTools(
         displayId: Int,
         keyCode: Int,
     ): Boolean {
-        val result = runShell(AgentDisplayCommands.keyEvent(connectedTarget(), displayId, keyCode))
+        require(keyCode == AgentDisplayCommands.KEYCODE_BACK)
+        val result = runShell(DisplayCall(DisplayOperation.BACK, x = displayId))
         return result.exitCode == 0
     }
 
@@ -133,10 +134,17 @@ class AppAgentDisplayTools(
         return "127.0.0.1:${state.port}"
     }
 
-    private fun runShell(command: String) = adbShellRunner.runShell(withAdbConnect(connectedTarget(), command), ADB_TIMEOUT_SECONDS)
+    private fun runShell(call: DisplayCall) =
+        when (ShizukuDisplay.backend.value) {
+            DisplayBackend.SHIZUKU -> ShizukuDisplay.perform(call, ADB_TIMEOUT_SECONDS)
+            DisplayBackend.WAITING -> error("Waiting for Shizuku")
+            DisplayBackend.ADB -> connectedTarget().let { target ->
+                adbShellRunner.runShell(withAdbConnect(target, call.command(target)), ADB_TIMEOUT_SECONDS)
+            }
+        }
 
     /** `am start` exits 0 even when it fails, and says why on its output. */
-    private fun runAm(command: String) {
+    private fun runAm(command: DisplayCall) {
         val result = runShell(command)
         check(result.exitCode == 0 && !AM_FAILURE.containsMatchIn(result.output)) {
             result.output.trim().ifBlank { "am start failed (exit ${result.exitCode})" }

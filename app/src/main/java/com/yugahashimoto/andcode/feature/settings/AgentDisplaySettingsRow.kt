@@ -12,6 +12,8 @@ import com.yugahashimoto.andcode.AndCodeApplication
 import com.yugahashimoto.andcode.R
 import com.yugahashimoto.andcode.feature.androidcontrol.agentdisplay.AgentDisplayState
 import com.yugahashimoto.andcode.feature.androidcontrol.agentdisplay.AgentDisplayUnavailable
+import com.yugahashimoto.andcode.feature.androidcontrol.agentdisplay.DisplayBackend
+import com.yugahashimoto.andcode.feature.androidcontrol.agentdisplay.ShizukuDisplay
 import com.yugahashimoto.andcode.feature.androidcontrol.agentdisplay.agentDisplayUnavailableReason
 
 /**
@@ -33,7 +35,27 @@ internal fun AgentDisplaySettingsRow(
     val app = LocalContext.current.applicationContext as? AndCodeApplication ?: return
     val preferences by app.preferences.state.collectAsState()
     val checked = preferences.androidAgentDisplayEnabled
-    val unavailable = agentDisplayUnavailableReason(androidControlEnabled, Build.VERSION.SDK_INT, adbConnected)
+    val backend by ShizukuDisplay.backend.collectAsState()
+    val available by ShizukuDisplay.available.collectAsState()
+    val failed by ShizukuDisplay.failed.collectAsState()
+    val selected = backend != DisplayBackend.ADB
+    val detail = when {
+        !available -> R.string.shizuku_display_missing
+        failed -> R.string.shizuku_display_failed
+        backend == DisplayBackend.WAITING -> R.string.shizuku_display_waiting
+        selected -> R.string.shizuku_display_ready
+        else -> R.string.shizuku_display_info
+    }
+    SettingsToggleRow(
+        icon = Icons.Default.Smartphone,
+        title = stringResource(R.string.shizuku_display_title),
+        subtitle = stringResource(detail),
+        checked = selected,
+        onCheckedChange = { if (it) ShizukuDisplay.enable() else ShizukuDisplay.disable() },
+        enabled = selected || (androidControlEnabled && available && Build.VERSION.SDK_INT >= 30),
+    )
+    val connected = if (selected) backend == DisplayBackend.SHIZUKU else adbConnected
+    val unavailable = agentDisplayUnavailableReason(androidControlEnabled, Build.VERSION.SDK_INT, connected)
     val displayState by app.agentDisplaySession.state.collectAsState()
     val description = stringResource(R.string.android_agent_display_subtitle)
     val reason =
@@ -41,7 +63,7 @@ internal fun AgentDisplaySettingsRow(
             null -> null
             AgentDisplayUnavailable.ANDROID_CONTROL_OFF -> stringResource(R.string.android_agent_display_needs_control)
             AgentDisplayUnavailable.ANDROID_TOO_OLD -> stringResource(R.string.android_agent_display_needs_android_11)
-            AgentDisplayUnavailable.ADB_NOT_CONNECTED -> stringResource(R.string.android_agent_display_needs_adb)
+            AgentDisplayUnavailable.ADB_NOT_CONNECTED -> if (selected) null else stringResource(R.string.android_agent_display_needs_adb)
         }
     val status = if (checked) agentDisplayStatusText(displayState) else null
     val subtitle = listOfNotNull(description, reason, status).joinToString("\n")

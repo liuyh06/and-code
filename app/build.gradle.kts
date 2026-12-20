@@ -275,6 +275,7 @@ android {
             )
     }
     buildFeatures {
+        aidl = true
         compose = true
         buildConfig = true
     }
@@ -319,6 +320,8 @@ tasks.matching { it.name.contains("Fdroid") && it.name.contains("ArtProfile") }.
 }
 
 dependencies {
+    implementation("dev.rikka.shizuku:api:13.1.5")
+    implementation("dev.rikka.shizuku:provider:13.1.5")
     // Core Android
     implementation("androidx.core:core-ktx:1.15.0")
 
