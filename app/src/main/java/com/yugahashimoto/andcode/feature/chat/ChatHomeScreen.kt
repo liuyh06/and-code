@@ -681,7 +681,10 @@ fun ChatHomeScreen(
                             },
                         )
                     else -> {
-                        CompositionLocalProvider(LocalChatSelectionReset provides selectionReset) {
+                        CompositionLocalProvider(
+                            LocalChatSelectionReset provides selectionReset,
+                            LocalKatex provides rememberKatexRenderer(),
+                        ) {
                             LazyColumn(
                                 state = listState,
                                 modifier = Modifier.fillMaxSize(),
