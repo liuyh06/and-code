@@ -8,6 +8,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
@@ -23,6 +24,8 @@ import androidx.core.content.ContextCompat
 import com.yugahashimoto.andcode.R
 import com.yugahashimoto.andcode.core.util.pollWhileActive
 import com.yugahashimoto.andcode.feature.androidcontrol.agentdisplay.AgentDisplayStatus
+import com.yugahashimoto.andcode.feature.androidcontrol.agentdisplay.DisplayBackend
+import com.yugahashimoto.andcode.feature.androidcontrol.agentdisplay.ShizukuDisplay
 import com.yugahashimoto.andcode.runtime.local.AdbConnectionState
 import com.yugahashimoto.andcode.runtime.local.AdbShellRunner
 import kotlinx.coroutines.flow.Flow
@@ -55,6 +58,9 @@ data class CapabilitiesStatus(
     val adbPort: Int?,
     /** The agent display's state, for the agent to check before it relies on that mode. */
     val agentDisplay: AgentDisplayStatus = AgentDisplayStatus.OFF,
+    val shizukuConnected: Boolean = false,
+    val shellBackend: String = if (adbConnected) "adb" else "unavailable",
+    val forceStopAllowed: Boolean = false,
 )
 
 /**
@@ -140,6 +146,8 @@ interface AndroidControlExecutor {
     fun adbScreenshotWithNote(outputGuestPath: String): ScreenshotResult = ScreenshotResult(adbScreenshot(outputGuestPath))
 
     fun adbInstallApk(apkGuestPath: String): String
+
+    fun forceStop(packageName: String): Unit = error("Force stop is unavailable")
 }
 
 /**
@@ -157,7 +165,9 @@ class AppAndroidControlExecutor(
     private val agentDisplayStatus: () -> AgentDisplayStatus = { AgentDisplayStatus.OFF },
     private val clock: () -> Long = System::currentTimeMillis,
     private val sleep: (Long) -> Unit = Thread::sleep,
+    workspace: File? = null,
 ) : AndroidControlExecutor {
+    private val shell = PrivilegedBackend(workspace, adbStateProvider, adbShellRunner)
     private val notificationIds = AtomicInteger(NOTIFICATION_ID_BASE)
 
     override fun capabilitiesStatus(): CapabilitiesStatus {
@@ -169,6 +179,9 @@ class AppAndroidControlExecutor(
             adbConnected = connected != null,
             adbPort = connected?.port,
             agentDisplay = agentDisplayStatus(),
+            shizukuConnected = ShizukuDisplay.backend.value == DisplayBackend.SHIZUKU,
+            shellBackend = shell.transport.name.lowercase(),
+            forceStopAllowed = forceStopAllowed(context),
         )
     }
 
@@ -361,24 +374,35 @@ class AppAndroidControlExecutor(
         lines: Int,
         filter: String?,
     ): String {
-        val target = requireConnectedAdbTarget()
-        val filterArg = if (!filter.isNullOrBlank()) " -s -- '$filter'" else ""
-        val result = runAdbCommand(target, "adb -s '$target' logcat -d -t $lines$filterArg", ADB_LOGCAT_TIMEOUT_SECONDS)
-        check(result.exitCode == 0) { result.output.ifBlank { "adb logcat failed (exit ${result.exitCode})" } }
+        val result = shell.logcat(lines, filter.orEmpty())
+        check(result.exitCode == 0) { result.output.ifBlank { "logcat failed (exit ${result.exitCode})" } }
         return result.output
     }
 
     override fun adbScreenshot(outputGuestPath: String): String {
-        val target = requireConnectedAdbTarget()
-        val result = runAdbCommand(target, adbScreenshotCommand(target, outputGuestPath), ADB_SCREENSHOT_TIMEOUT_SECONDS)
-        check(result.exitCode == 0) { result.output.ifBlank { "adb screencap failed (exit ${result.exitCode})" } }
+        check(!agentDisplayStatus().enabled) { "Background mode cannot capture the main screen" }
+        val result = shell.screenshot(outputGuestPath)
+        check(result.exitCode == 0) { result.output.ifBlank { "screencap failed (exit ${result.exitCode})" } }
         return outputGuestPath
     }
 
+    override fun forceStop(packageName: String) {
+        check(forceStopAllowed(context)) { "Enable Allow force stop in AndCode Settings first." }
+        require(PACKAGE_NAME_PATTERN.matches(packageName))
+        require(packageName != context.packageName && packageName != "moe.shizuku.privileged.api")
+        val info = context.packageManager.getApplicationInfo(packageName, 0)
+        require(info.flags and ApplicationInfo.FLAG_SYSTEM == 0) { "System apps cannot be stopped." }
+        val service = checkNotNull(AndCodeAccessibilityService.currentInstance()) { "Enable accessibility first." }
+        val focused = checkNotNull(service.displayWindows.mainScreenFocusedPackage()) { "Cannot identify foreground app." }
+        check(focused != packageName && !service.isScreenLocked()) { "Refusing to stop the foreground app or act while locked." }
+        val result = shell.stop(packageName, android.os.Process.myUid() / 100000)
+        check(result.exitCode == 0) { result.output.ifBlank { "Force stop failed" } }
+    }
+
     override fun adbInstallApk(apkGuestPath: String): String {
-        val target = requireConnectedAdbTarget()
+        val target = shell.target()
         val startedAtMillis = clock()
-        val result = runAdbCommand(target, "adb -s '$target' install -r '$apkGuestPath'", ADB_INSTALL_TIMEOUT_SECONDS)
+        val result = shell.install(target, apkGuestPath)
         if (result.exitCode == 0) return result.output.trim()
         // `adb install` can fail or hang although the package manager installs the APK: on a
         // Samsung phone (over both USB and wireless debugging) the install was committed a second or
@@ -390,45 +414,27 @@ class AppAndroidControlExecutor(
             sleep(INSTALL_CHECK_INTERVAL_MILLIS)
         }
         check(confirmation != null) {
-            result.output.ifBlank { "adb install failed (exit ${result.exitCode})" } + INSTALL_FAILURE_HINT
+            result.output.ifBlank { "Package installation failed (exit ${result.exitCode})" } + INSTALL_FAILURE_HINT
         }
         return confirmation
     }
 
     private fun confirmInstalledSince(
-        target: String,
+        target: String?,
         apkGuestPath: String,
         startedAtMillis: Long,
     ): String? {
         val packageName =
             runCatching { apkPackageName(apkGuestPath) }.getOrNull()?.takeIf(PACKAGE_NAME_PATTERN::matches) ?: return null
-        val result =
-            runAdbCommand(
-                target,
-                "adb -s '$target' shell 'pm list packages $packageName; dumpsys package $packageName | grep -m1 lastUpdateTime='",
-                ADB_INSTALL_CHECK_TIMEOUT_SECONDS,
-            )
+        val result = shell.verify(target, packageName)
         if (result.exitCode != 0 || !isInstalledSince(result.output, packageName, startedAtMillis)) return null
-        return "Installed $packageName. adb install did not report success, but the package manager shows the package " +
+        return "Installed $packageName. The installer did not report success, but the package manager shows the package " +
             "was updated during this install."
     }
 
     private fun requireAccessibilityService(): AndCodeAccessibilityService =
         AndCodeAccessibilityService.currentInstance()
             ?: error("AndCode Accessibility Service is not enabled. Enable it in Android Settings -> Accessibility.")
-
-    private fun requireConnectedAdbTarget(): String {
-        val state =
-            adbStateProvider() as? AdbConnectionState.Connected
-                ?: error("Wireless ADB is not connected. Pair and connect Wireless Debugging in AndCode Settings first.")
-        return state.target
-    }
-
-    private fun runAdbCommand(
-        target: String,
-        command: String,
-        timeoutSeconds: Long,
-    ) = (adbShellRunner ?: error("ADB shell runner is unavailable")).runShell(withAdbConnect(target, command), timeoutSeconds)
 
     private fun ensureNotificationChannel() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
@@ -461,10 +467,6 @@ class AppAndroidControlExecutor(
         private const val PERCENT_MAX = 100
         private const val NOTIFICATION_ID_BASE = 41_000
         private const val MAIN_THREAD_TIMEOUT_SECONDS = 5L
-        private const val ADB_LOGCAT_TIMEOUT_SECONDS = 15L
-        private const val ADB_SCREENSHOT_TIMEOUT_SECONDS = 30L
-        private const val ADB_INSTALL_TIMEOUT_SECONDS = 60L
-        private const val ADB_INSTALL_CHECK_TIMEOUT_SECONDS = 20L
         private const val INSTALL_CHECK_ATTEMPTS = 5
         private const val INSTALL_CHECK_INTERVAL_MILLIS = 2_000L
         private const val INSTALL_FAILURE_HINT =
@@ -699,12 +701,19 @@ class AndroidControlBridge(
         now: Long,
     ): JSONObject? =
         when (op) {
+            "forceStop" -> {
+                val pkg = requiredString(args, "packageName")
+                require(AppAndroidControlExecutor.PACKAGE_NAME_PATTERN.matches(pkg))
+                check(executor.capabilitiesStatus().forceStopAllowed) { "Force stop is turned off in AndCode Settings." }
+                executor.forceStop(pkg)
+                ok("stopped" to pkg)
+            }
             "adbLogcat" -> {
                 val rawLines = if (hasValue(args, "lines")) args.optInt("lines", DEFAULT_LOGCAT_LINES) else DEFAULT_LOGCAT_LINES
                 val lines = rawLines.coerceIn(1, MAX_LOGCAT_LINES)
                 val filter = optionalString(args, "filter")?.trim()?.takeIf(String::isNotEmpty)
                 if (filter != null) {
-                    require(LOGCAT_FILTER_PATTERN.matches(filter)) {
+                    require(logFilterPattern.matches(filter)) {
                         "filter may only contain letters, digits, '_', '.', ':', '*', and '-'"
                     }
                 }
@@ -743,6 +752,10 @@ class AndroidControlBridge(
                 .put("accessibilityConnected", status.accessibilityConnected)
                 .put("notificationListenerConnected", status.notificationListenerConnected)
                 .put("adbConnected", status.adbConnected)
+                .put("shizukuConnected", status.shizukuConnected)
+                .put("shellBackend", status.shellBackend)
+                .put("forceStopAllowed", status.forceStopAllowed)
+                .put("apkInstallAllowed", isApkInstallEnabled())
                 .put("adbPort", status.adbPort ?: JSONObject.NULL)
                 .put("agentDisplay", status.agentDisplay.toJson())
         return JSONObject().put("ok", true).put("data", data)
@@ -884,7 +897,6 @@ class AndroidControlBridge(
         const val DISABLED_ERROR =
             "Android device control MCP is turned off. Enable \"Let the agent control this Android device\" in AndCode Settings first."
 
-        private val LOGCAT_FILTER_PATTERN = Regex("[A-Za-z0-9_.*][A-Za-z0-9_.:*-]{0,127}")
         private val SAFE_APK_PATH_PATTERN = Regex("/workspace/[A-Za-z0-9_./-]+\\.apk")
 
         fun isSafeWorkspaceApkPath(path: String): Boolean = SAFE_APK_PATH_PATTERN.matches(path) && !path.contains("..")

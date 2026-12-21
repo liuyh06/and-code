@@ -21,7 +21,7 @@ internal object AgentDisplayCommands {
     const val GUEST_STAGED_APK = "/workspace/.and-code/agent-display/helper.apk"
 
     /** Hash of the copy already on the device. Fails, with no output, when there is none. */
-    fun sha256(target: String): String = "adb -s '$target' shell sha256sum $DEVICE_APK"
+    fun sha256(target: String?): String = prefix(target) + "sha256sum $DEVICE_APK"
 
     /**
      * Copies the staged helper, then makes it readable and writable by `shell` only. `adb push`
@@ -46,29 +46,29 @@ internal object AgentDisplayCommands {
      *   runs it. On a mismatch nothing runs: it prints [HASH_MISMATCH_MESSAGE] and exits 3.
      */
     fun start(
-        target: String,
+        target: String?,
         width: Int,
         height: Int,
         densityDpi: Int,
         sha256: String,
     ): String =
-        "adb -s '$target' shell \"umask 077; mkdir -p $DEVICE_DIRECTORY; chmod 700 $DEVICE_DIRECTORY; " +
+        script(target, "umask 077; mkdir -p $DEVICE_DIRECTORY; chmod 700 $DEVICE_DIRECTORY; " +
             "rm -f $DEVICE_STATE_FILE $DEVICE_LOG_FILE; chmod 600 $DEVICE_APK; ${verifyApk(sha256)}; " +
             "CLASSPATH=$DEVICE_APK setsid nohup app_process / $HELPER_MAIN_CLASS server $width $height $densityDpi " +
-            "> $DEVICE_LOG_FILE 2>&1 < /dev/null &\""
+            "> $DEVICE_LOG_FILE 2>&1 < /dev/null &")
 
-    fun readState(target: String): String = "adb -s '$target' shell cat $DEVICE_STATE_FILE"
+    fun readState(target: String?): String = prefix(target) + "cat $DEVICE_STATE_FILE"
 
-    fun readLogTail(target: String): String = "adb -s '$target' shell tail -n 3 $DEVICE_LOG_FILE"
+    fun readLogTail(target: String?): String = prefix(target) + "tail -n 3 $DEVICE_LOG_FILE"
 
     /** Answers `ok` (exit 0) while a helper is running. Also the probe that finds one left by an earlier app process. */
     fun ping(
-        target: String,
+        target: String?,
         sha256: String,
     ): String = client(target, "ping", sha256)
 
     fun stop(
-        target: String,
+        target: String?,
         sha256: String,
     ): String = client(target, "stop", sha256)
 
@@ -78,12 +78,12 @@ internal object AgentDisplayCommands {
      * (Mode 600 alone would cover files written from now on, not one left by an earlier build.)
      */
     private fun client(
-        target: String,
+        target: String?,
         command: String,
         sha256: String,
     ): String =
-        "adb -s '$target' shell \"${verifyApk(sha256)}; " +
-            "CLASSPATH=$DEVICE_APK app_process / $HELPER_MAIN_CLASS client $command\""
+        script(target, "${verifyApk(sha256)}; " +
+            "CLASSPATH=$DEVICE_APK app_process / $HELPER_MAIN_CLASS client $command")
 
     /**
      * Launches [component] (`package/class`) on the agent display. Activity Manager only starts an
@@ -91,24 +91,24 @@ internal object AgentDisplayCommands {
      * through adb rather than the app's own `startActivity`.
      */
     fun startApp(
-        target: String,
+        target: String?,
         displayId: Int,
         component: String,
     ): String = adbShell(target, "am start --display $displayId -n ${shellQuote(component)}")
 
     /** Opens [url] with `ACTION_VIEW` on the agent display. */
     fun startUrl(
-        target: String,
+        target: String?,
         displayId: Int,
         url: String,
     ): String = adbShell(target, "am start --display $displayId -a android.intent.action.VIEW -d ${shellQuote(url)}")
 
     /** Sends one key (only [KEYCODE_BACK] is used) to the agent display only. */
     fun keyEvent(
-        target: String,
+        target: String?,
         displayId: Int,
         keyCode: Int,
-    ): String = "adb -s '$target' shell input -d $displayId keyevent $keyCode"
+    ): String = prefix(target) + "input -d $displayId keyevent $keyCode"
 
     /**
      * `adb shell` joins its arguments and hands them to a second shell on the device, so a value
@@ -116,9 +116,15 @@ internal object AgentDisplayCommands {
      * command as one argument, with [shellQuote] inside it for each value, survives both.
      */
     private fun adbShell(
-        target: String,
+        target: String?,
         deviceCommand: String,
-    ): String = "adb -s '$target' shell ${shellQuote(deviceCommand)}"
+    ): String = if (target == null) deviceCommand else prefix(target) + shellQuote(deviceCommand)
+
+    // A null target runs directly in the Shizuku user service, with no guest shell.
+    private fun prefix(target: String?) = if (target == null) "" else "adb -s '$target' shell "
+
+    private fun script(target: String?, body: String) =
+        if (target == null) body else prefix(target) + "\"$body\""
 
     const val KEYCODE_BACK = 4
 

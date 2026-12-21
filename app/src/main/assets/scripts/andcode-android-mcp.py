@@ -5,7 +5,7 @@ Exposes opt-in Android device control tools to agents running inside the embedde
 - Phase 1: Standard Android APIs & Intents (device info, clipboard, app list/launch, URLs, share, local notifications)
 - Phase 2: AccessibilityService & NotificationListener (compact UI hierarchy snapshot with password redaction,
   tap, swipe, text input, global navigation, active notification list/reply/dismiss)
-- Phase 3: Wireless ADB dev/QA tools (capabilities status, logcat, screenshot capture, debug APK install)
+- Phase 3: Shizuku or ADB dev/QA tools (capabilities status, logcat, screenshot capture, debug APK install)
 
 Every call is routed through `/workspace/.and-code/android-bridge`. The AndCode host app enforces
 the user-only `androidDeviceControlEnabled` master toggle (default OFF) before executing anything.
@@ -90,7 +90,7 @@ TOOL_TABLE = {
         _tool(
             "android_capabilities_status",
             "Check which Android control capabilities are currently ready (Accessibility Service, "
-            "Notification Access, and Wireless Debugging ADB connection).",
+            "Notification Access, Shizuku, ADB, selected shell backend and tool permissions).",
             {},
             read_only=True,
         ),
@@ -303,11 +303,21 @@ TOOL_TABLE = {
             destructive=True,
         ),
     ),
+    "android_force_stop": (
+        "forceStop",
+        _tool(
+            "android_force_stop",
+            "Force stop a non-system background app. Requires separate permission in AndCode settings. Unsaved data can be lost.",
+            {"packageName": {"type": "string", "description": "Exact Android package name."}},
+            ["packageName"],
+            destructive=True,
+        ),
+    ),
     "android_adb_logcat": (
         "adbLogcat",
         _tool(
             "android_adb_logcat",
-            "Read recent Android logcat lines over AndCode's paired Wireless Debugging ADB connection.",
+            "Read recent Android logcat lines through Shizuku or ADB.",
             {
                 "lines": {"type": "integer", "description": "Number of recent lines (default 100, max 500)."},
                 "filter": {"type": "string", "description": "Optional logcat filter spec, e.g. MyTag:D."},
@@ -319,7 +329,7 @@ TOOL_TABLE = {
         "adbScreenshot",
         _tool(
             "android_adb_screenshot",
-            "Capture a PNG screenshot of the Android device over Wireless Debugging ADB into /workspace/.and-code/android-bridge/screenshots/. When background mode is on, this captures the agent's invisible display.",
+            "Capture a PNG screenshot of the Android device via Shizuku or ADB into /workspace/.and-code/android-bridge/screenshots/. When background mode is on, this captures the agent's invisible display.",
             {},
             read_only=True,
         ),
@@ -328,7 +338,7 @@ TOOL_TABLE = {
         "adbInstallApk",
         _tool(
             "android_adb_install_apk",
-            "Install a debug APK located under /workspace/ onto this device via Wireless Debugging ADB (adb install -r). "
+            "Install a debug APK located under /workspace/ onto this device via Shizuku or ADB. "
             "Requires the user to turn on \"Allow APK install\" in AndCode Settings.",
             {
                 "apkPath": {"type": "string", "description": "Path to a .apk file under /workspace/."},

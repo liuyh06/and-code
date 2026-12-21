@@ -1,6 +1,5 @@
 package com.yugahashimoto.andcode.feature.chat
 
-import androidx.compose.ui.text.style.BaselineShift
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -10,19 +9,17 @@ class MarkdownLiteTest {
     fun `display math separates a paragraph from a following table`() {
         val blocks = MarkdownLite.parse("MDP\n\\[\nM=(S,A,P,R,\\gamma)\n\\]\n| symbol | meaning |\n| --- | --- |\n| γ | discount |")
         assertTrue(blocks.first() is MarkdownBlock.Paragraph)
-        assertEquals("M=(S,A,P,R,γ)", (blocks[1] as MarkdownBlock.DisplayMath).formula.text)
+        assertEquals("M=(S,A,P,R,\\gamma)", (blocks[1] as MarkdownBlock.DisplayMath).formula)
         assertTrue(blocks[2] is MarkdownBlock.Table)
     }
 
     @Test
-    fun `return formula preserves script ranges and ellipsis`() {
-        val source = "\\[\nG_t=R_{t+1}+\\gamma R_{t+2}+\\gamma^2R_{t+3}+\\cdots\n\\]"
-        val math = (MarkdownLite.parse(source).single() as MarkdownBlock.DisplayMath).formula
-        assertEquals("Gt=Rt+1+γ Rt+2+γ2Rt+3+⋯", math.text)
-        assertEquals(listOf("t", "t+1", "t+2", "2", "t+3"), math.spanStyles.map { math.text.substring(it.start, it.end) })
-        math.spanStyles.forEachIndexed { index, range ->
-            assertEquals(if (index == 3) BaselineShift.Superscript else BaselineShift.Subscript, range.item.baselineShift)
-        }
+    fun inlineMathPreservesTexAndSkipsCode() {
+        val tex = """\(Q^*(s,a)=\max_{a'}Q(s',a')\)"""
+        val code = "`$tex`"
+        assertEquals(listOf(MarkdownInline.Math(tex)), MarkdownLite.parseInline(tex))
+        assertEquals(listOf(MarkdownInline.Code(tex)), MarkdownLite.parseInline(code))
+        assertTrue(MarkdownLite.parseInline(tex.dropLast(1)).none { it is MarkdownInline.Math })
     }
 
     @Test
@@ -44,22 +41,23 @@ class MarkdownLiteTest {
     }
 
     @Test
-    fun `unsupported expressions keep the whole source`() {
+    fun `KaTeX receives complex formulas and retains source for fallback`() {
         for (body in listOf("""\frac{a}{b}""", "x_{2", "x_i^2", "x^{a_b}", """\gamma+\unknown""", "x^2!")) {
             val source = "\\[\n$body\n\\]"
-            assertEquals(MarkdownBlock.Paragraph(listOf(MarkdownInline.Plain(source))), MarkdownLite.parse(source).single())
+            assertEquals(MarkdownBlock.DisplayMath(body, source), MarkdownLite.parse(source).single())
         }
     }
 
     @Test
     fun `a closing dollar delimiter cannot pair with the next opening delimiter after fallback`() {
         val prose = "where x_1 is the input"
-        for (body in listOf("\\frac{a}{b}", "x_i^2", "a\nb")) {
+        for (body in listOf("\\frac{a}{b}", "x_i^2", "\\frac{a}\n{b}")) {
             val prefix = "$$\n$body\n$$\n$prose"
             val blocks = MarkdownLite.parse("$prefix\n$$\ny_2\n$$")
-            assertEquals(2, blocks.size)
-            assertEquals(MarkdownBlock.Paragraph(listOf(MarkdownInline.Plain(prefix))), blocks.first())
-            assertEquals("y2", (blocks.last() as MarkdownBlock.DisplayMath).formula.text)
+            assertEquals(3, blocks.size)
+            assertEquals(body, (blocks.first() as MarkdownBlock.DisplayMath).formula)
+            assertEquals(MarkdownBlock.Paragraph(listOf(MarkdownInline.Plain(prose))), blocks[1])
+            assertEquals("y_2", (blocks.last() as MarkdownBlock.DisplayMath).formula)
         }
     }
 
@@ -68,7 +66,7 @@ class MarkdownLiteTest {
         val blocks = MarkdownLite.parse("```\n$$\n```\n$$\n- x_1\n$$\nwhere x_1 is the input\n$$\ny_2\n$$\n$$\nz^3\n$$")
         assertEquals(MarkdownBlock.CodeBlock("$$"), blocks.first())
         assertTrue(blocks[2] is MarkdownBlock.BulletList)
-        assertEquals(listOf("y2", "z3"), blocks.filterIsInstance<MarkdownBlock.DisplayMath>().map { it.formula.text })
+        assertEquals(listOf("y_2", "z^3"), blocks.filterIsInstance<MarkdownBlock.DisplayMath>().map { it.formula })
     }
 
     @Test

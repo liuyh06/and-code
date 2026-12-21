@@ -814,6 +814,7 @@ class AndCodeApplication : Application() {
                         base =
                             AppAndroidControlExecutor(
                                 context = this,
+                                workspace = androidControlWorkspace,
                                 adbStateProvider = androidAdbState,
                                 adbShellRunner = androidAdbShell,
                                 apkPackageName = { apkGuestPath -> apkArchivePackageName(this, androidControlWorkspace, apkGuestPath) },
