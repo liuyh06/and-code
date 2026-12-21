@@ -18,6 +18,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -32,26 +33,9 @@ data class AgentDisplaySize(
 )
 
 /**
- * Keeps one invisible display alive on the phone for as long as the user wants it and Wireless
- * Debugging can reach it.
- *
- * The display is made by the `:agentdisplay` helper, which runs as the `shell` user: AndCode
- * pushes it to `/data/local/tmp`, starts it through `adb shell`, and from then on talks to it with
- * the helper's own `client` mode. Everything goes through [shellRunner], the same runner (and so
- * the same lock) as the other adb tools, because two adb shells at once can kill the server one of
- * them is using.
- *
- * What is wanted is [wanted] (the setting, with Android control on). The display is only started
- * while [adbState] is Connected and the API level allows it. Every change of those inputs restarts
- * [handle], so there is one place that decides what to do.
- *
- * Cleaning up has two layers. A clean shutdown sends `stop`. When AndCode is killed or the link
- * drops there is nobody to send it, so the helper's own watchdog ends the display when the pings
- * stop. The process has no "app stopped" callback to hook: a background app is normal here, since
- * the agent's apps run on the display while the user uses other apps.
- *
- * Pings need the guest's adb shell, which is serialized with every other adb shell. A very long
- * shell (a big install, for example) can delay a ping, and the 30 second watchdog is the limit.
+ * Keeps the invisible display alive through the selected transport. Shizuku sessions depend on
+ * the bound UserService alone. Changes to wireless ADB must not restart their heartbeat.
+ * A lost service stops routing to the display. The helper exits after 30 seconds without pings.
  */
 class AgentDisplaySession(
     private val wanted: Flow<Boolean>,
@@ -62,7 +46,12 @@ class AgentDisplaySession(
     private val clock: () -> Long = System::currentTimeMillis,
     private val sdkInt: Int = Build.VERSION.SDK_INT,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val backend: Flow<DisplayBackend> = flowOf(DisplayBackend.ADB),
 ) {
+    internal var runShizuku: (DisplayCall, Long) -> LocalRuntimeCommandResult = { call, timeout ->
+        ShizukuDisplay.perform(call, timeout)
+    }
+
     private val mutableState = MutableStateFlow<AgentDisplayState>(AgentDisplayState.Off)
     val state: StateFlow<AgentDisplayState> = mutableState.asStateFlow()
 
@@ -90,21 +79,25 @@ class AgentDisplaySession(
 
     private data class Inputs(
         val wanted: Boolean,
-        val adb: AdbConnectionState,
+        val target: String?,
+        val backend: DisplayBackend,
     )
 
     /** Begins reacting to the inputs. The returned job lives as long as [scope]. */
     fun start(scope: CoroutineScope): Job =
         scope.launch {
-            combine(wanted, adbState, ::Inputs)
+            combine(wanted, adbState, backend) { enabled, adb, mode ->
+                Inputs(enabled, displayTarget(mode, (adb as? AdbConnectionState.Connected)?.target), mode)
+            }
                 .distinctUntilChanged()
                 .collectLatest { handle(it) }
         }
 
     private suspend fun handle(inputs: Inputs) {
-        val target = (inputs.adb as? AdbConnectionState.Connected)?.target
+        val target = inputs.target
         when {
             !inputs.wanted || sdkInt < MIN_SDK -> turnOff(target)
+            inputs.backend == DisplayBackend.WAITING -> loseIfRunning("Waiting for Shizuku")
             target == null -> loseIfRunning(REASON_ADB_DISCONNECTED)
             else -> keepRunning(target)
         }
@@ -131,7 +124,7 @@ class AgentDisplaySession(
         if (helperMayBeRunning && target != null) {
             // A failure here is fine: the helper's watchdog ends the display within 30 seconds.
             val staged = stagedHelper ?: runCatching { stageHelper() }.getOrNull()
-            if (staged != null) exec(target, AgentDisplayCommands.stop(target, staged.sha256), SHORT_TIMEOUT_SECONDS)
+            if (staged != null) exec(target, DisplayCall(DisplayOperation.STOP, staged.sha256), SHORT_TIMEOUT_SECONDS)
         }
         helperMayBeRunning = false
         setState(AgentDisplayState.Off)
@@ -210,7 +203,7 @@ class AgentDisplaySession(
         staged: StagedHelper,
     ) {
         if (deviceApkHash(target) == staged.sha256) return
-        val push = exec(target, AgentDisplayCommands.push(target, staged.guestPath), PUSH_TIMEOUT_SECONDS)
+        val push = exec(target, DisplayCall(DisplayOperation.COPY, staged.guestPath), PUSH_TIMEOUT_SECONDS)
         check(push.exitCode == 0) { "Could not copy the agent display helper to the device: ${push.output.trim()}" }
     }
 
@@ -222,14 +215,14 @@ class AgentDisplaySession(
         val start =
             exec(
                 target,
-                AgentDisplayCommands.start(target, size.width, size.height, size.densityDpi, staged.sha256),
+                DisplayCall(DisplayOperation.START, staged.sha256, size.width, size.height, size.densityDpi),
                 SHORT_TIMEOUT_SECONDS,
             )
         check(start.exitCode == 0) { "Could not start the agent display helper: ${start.output.trim()}" }
     }
 
     private suspend fun deviceApkHash(target: String): String? {
-        val result = exec(target, AgentDisplayCommands.sha256(target), SHORT_TIMEOUT_SECONDS)
+        val result = exec(target, DisplayCall(DisplayOperation.HASH), SHORT_TIMEOUT_SECONDS)
         if (result.exitCode != 0) return null
         return result.output.trim().substringBefore(' ').lowercase().takeIf { it.isNotEmpty() }
     }
@@ -237,7 +230,7 @@ class AgentDisplaySession(
     private suspend fun waitForDisplayId(target: String): Int {
         val deadline = clock() + START_TIMEOUT_MILLIS
         while (true) {
-            val result = exec(target, AgentDisplayCommands.readState(target), SHORT_TIMEOUT_SECONDS)
+            val result = exec(target, DisplayCall(DisplayOperation.STATE), SHORT_TIMEOUT_SECONDS)
             if (result.exitCode == 0) {
                 parseDisplayId(result.output)?.let { return it }
             }
@@ -247,7 +240,7 @@ class AgentDisplaySession(
     }
 
     private suspend fun timeoutReason(target: String): String {
-        val log = exec(target, AgentDisplayCommands.readLogTail(target), SHORT_TIMEOUT_SECONDS)
+        val log = exec(target, DisplayCall(DisplayOperation.LOG), SHORT_TIMEOUT_SECONDS)
         val lastLine = log.output.lines().map(String::trim).lastOrNull(String::isNotEmpty)
         return if (log.exitCode == 0 && lastLine != null) {
             "The agent display did not start: $lastLine"
@@ -258,19 +251,23 @@ class AgentDisplaySession(
 
     private suspend fun isAnswering(target: String): Boolean {
         val sha256 = stagedHelper?.sha256 ?: return false
-        val result = exec(target, AgentDisplayCommands.ping(target, sha256), SHORT_TIMEOUT_SECONDS)
+        val result = exec(target, DisplayCall(DisplayOperation.PING, sha256), SHORT_TIMEOUT_SECONDS)
         return result.exitCode == 0 && result.output.lines().any { it.trim() == "ok" }
     }
 
-    /** Runs one adb command in the shared guest shell; a thrown error becomes a failed result. */
+    /** Runs one display operation on the selected transport; a thrown error becomes a failed result. */
     private suspend fun exec(
         target: String,
-        command: String,
+        call: DisplayCall,
         timeoutSeconds: Long,
     ): LocalRuntimeCommandResult =
         withContext(ioDispatcher) {
             try {
-                shellRunner.runShell(withAdbConnect(target, command), timeoutSeconds)
+                if (target == SHIZUKU_TARGET) {
+                    runShizuku(call, timeoutSeconds)
+                } else {
+                    shellRunner.runShell(withAdbConnect(target, call.command(target)), timeoutSeconds)
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {

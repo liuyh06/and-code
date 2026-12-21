@@ -34,6 +34,13 @@ class AndroidControlBridgeTest {
         var lastDismissed: String? = null
         var lastLogcat: Pair<Int, String?>? = null
         var lastApk: String? = null
+        var allowStop = false
+        var stopped: String? = null
+
+        override fun forceStop(packageName: String) {
+            stopped = packageName
+        }
+
         var agentDisplay = AgentDisplayStatus.OFF
 
         override fun capabilitiesStatus(): CapabilitiesStatus {
@@ -44,6 +51,7 @@ class AndroidControlBridgeTest {
                 adbConnected = true,
                 adbPort = 41234,
                 agentDisplay = agentDisplay,
+                forceStopAllowed = allowStop,
             )
         }
 
@@ -332,6 +340,25 @@ class AndroidControlBridgeTest {
         val apk = callBridge(bridge, "adbInstallApk", JSONObject().put("apkPath", "/workspace/app/build/outputs/apk/debug/app-debug.apk"))
         assertTrue(apk.getBoolean("ok"))
         assertEquals("/workspace/app/build/outputs/apk/debug/app-debug.apk", executor.lastApk)
+    }
+
+    @Test
+    fun `force stop is opt in and accessibility cannot be granted via MCP`() {
+        val executor = FakeExecutor()
+        val bridge = AndroidControlBridge(folder.root, { true }, executor, clock = { 2000L })
+        val args = JSONObject().put("packageName", "com.demo.app")
+        assertFalse(callBridge(bridge, "forceStop", args).getBoolean("ok"))
+        assertFalse(callBridge(bridge, "enableAccessibility").getBoolean("ok"))
+        assertEquals(null, executor.stopped)
+        executor.allowStop = true
+        assertFalse(callBridge(bridge, "forceStop", JSONObject().put("packageName", "bad;id")).getBoolean("ok"))
+        assertTrue(callBridge(bridge, "forceStop", args).getBoolean("ok"))
+        assertEquals("com.demo.app", executor.stopped)
+        val status = callBridge(bridge, "capabilitiesStatus").getJSONObject("data")
+        assertEquals("adb", status.getString("shellBackend"))
+        assertFalse(status.getBoolean("shizukuConnected"))
+        assertFalse(status.getBoolean("apkInstallAllowed"))
+        assertTrue(status.getBoolean("forceStopAllowed"))
     }
 
     @Test

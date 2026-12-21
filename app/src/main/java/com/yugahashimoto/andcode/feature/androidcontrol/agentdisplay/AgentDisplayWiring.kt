@@ -31,6 +31,7 @@ internal fun createAgentDisplaySession(
     commandRunner: LocalRuntimeCommandRunner,
     workspaceDir: File,
 ): AgentDisplaySession {
+    ShizukuDisplay.initialize(context)
     val session =
         AgentDisplaySession(
             wanted =
@@ -38,6 +39,7 @@ internal fun createAgentDisplaySession(
                     .map { it.androidAgentDisplayEnabled && it.androidDeviceControlEnabled }
                     .distinctUntilChanged(),
             adbState = adbConnectionManager.state,
+            backend = ShizukuDisplay.backend,
             shellRunner =
                 AdbShellRunner { command, timeoutSeconds ->
                     commandRunner.runShell(command, timeoutSeconds, workspaceDirectory = workspaceDir)

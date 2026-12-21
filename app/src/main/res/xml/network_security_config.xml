@@ -22,12 +22,8 @@
         </trust-anchors>
     </base-config>
 
-    <!-- Explicit cleartext allowance for well-known local hostnames.
-         Documents intent even though base-config already permits cleartext. -->
-    <domain-config cleartextTrafficPermitted="true">
-        <domain includeSubdomains="true">localhost</domain>
-        <domain includeSubdomains="true">local</domain>
-    </domain-config>
+    <!-- localhost and .local inherit base-config. Redundant domain rules conflict
+         with the host network configuration when Shizuku loads our UserService. -->
 
     <!-- Debug builds: additionally trust user-installed CAs (e.g. Charles,
          mitmproxy) for network debugging. Ignored in release builds. -->
