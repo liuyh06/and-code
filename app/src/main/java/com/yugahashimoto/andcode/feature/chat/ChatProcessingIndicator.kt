@@ -5,6 +5,7 @@ import android.text.format.DateUtils
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -14,12 +15,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.repeatOnLifecycle
@@ -62,7 +63,6 @@ internal fun processingSeconds(
 internal fun processingQuietSeconds(quietMs: Long?): Long? = quietMs?.takeIf { it >= SHOW_QUIET_AFTER_MS }?.div(1_000L)
 
 /** The animation is local to this row. It never reports progress to the stall monitor. */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun ChatProcessingIndicator(
     sessionId: String?,
@@ -93,21 +93,37 @@ internal fun ChatProcessingIndicator(
     }
 
     val label = stringResource(R.string.processing).removeSuffix("…").removeSuffix(DOTS)
+    ProcessingRow(label, dotCount, seconds?.let { DateUtils.formatElapsedTime(it) }, quietSeconds)
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun ProcessingRow(
+    label: String,
+    dotCount: Int,
+    elapsed: String?,
+    quietSeconds: Long?,
+) {
     val style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum")
     val color = MaterialTheme.colorScheme.onSurfaceVariant
     FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text(
-            text =
-                buildAnnotatedString {
-                    append(label)
-                    append(DOTS.take(dotCount))
-                    // Reserve all three positions so the time stays put as dots appear.
-                    withStyle(SpanStyle(color = Color.Transparent)) { append(DOTS.drop(dotCount)) }
-                    seconds?.let { append("  " + DateUtils.formatElapsedTime(it)) }
-                },
-            style = style,
-            color = color,
-        )
+        Row(Modifier.semantics(mergeDescendants = true) {}) {
+            Text(label, modifier = Modifier.weight(1f, fill = false), style = style, color = color)
+            // Changing span boundaries in a single Text can reflow the time even with room to spare.
+            // Keep each dot in its own slot and only change its color.
+            repeat(DOTS.length) { index ->
+                Text(
+                    ".",
+                    modifier = Modifier.clearAndSetSemantics {},
+                    style = style,
+                    color = if (index < dotCount) color else Color.Transparent,
+                    softWrap = false,
+                )
+            }
+            elapsed?.let {
+                Text("  $it", style = style, color = color, softWrap = false)
+            }
+        }
         quietSeconds?.let {
             Text(
                 text = "· " + stringResource(R.string.chat_processing_quiet_seconds, it),
