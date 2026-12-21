@@ -50,3 +50,16 @@ allprojects {
         dependsOn(":app:assembleFdroidDebugAndroidTest")
     }
 }
+
+// The workflow restores the runtime keyed by the lockfile and both preparation scripts.
+// Reuse it only if both ABI trees are present. Regenerate JNI libraries from those inputs.
+project(":app") {
+    tasks.matching { it.name == "prepareOpenCodeRuntimeAssets" }.configureEach {
+        onlyIf {
+            listOf("arm64-v8a", "x86_64").any { abi ->
+                val prefix = rootProject.file("build/generated/runtime-assets/opencode-runtime/$abi/prefix")
+                !prefix.resolve("bin/proot").isFile || prefix.resolve("lib").listFiles().orEmpty().none { it.name.startsWith("libtalloc.so.") }
+            }
+        }
+    }
+}
